@@ -12,11 +12,7 @@ import { usePaceEngine } from "./usePaceEngine";
 import { useGeminiLive } from "./useGeminiLive";
 import { pickMood, pickName, pickPersona } from "../data/closerCatalog";
 import { playHangupTone } from "../lib/closerAudio";
-import {
-  buildCustomerSystemPrompt,
-  buildReportPrompt,
-  REPORT_RESPONSE_SCHEMA,
-} from "../lib/closerPrompts";
+import { buildCustomerSystemPrompt } from "../lib/closerPrompts";
 import { fallbackReport, normalizeReport } from "../lib/salesReport";
 import { mergeAcousticEvents } from "../lib/mergeAcousticEvents";
 import { buildDgFinalChunks, mergeFinalChunks } from "../lib/finalChunks";
@@ -33,7 +29,12 @@ import {
   type SessionMarker,
   type UserAccount,
 } from "../lib/manualAnnotations";
-import { SUPABASE_URL } from "../lib/supabase";
+import { callProviderFunction } from "../lib/providerAccess";
+import {
+  capTranscript,
+  encodeScenarioId,
+  validateCloserReportInput,
+} from "../../supabase/functions/_shared/closerReport.ts";
 import { useAuth } from "../context/AuthContext";
 import type { TranscriptToken } from "../lib/transcriptTokens";
 import { diagBanner } from "../lib/diagnosticLog";
@@ -250,25 +251,19 @@ export function useCloserCall() {
     setReportLoading(true);
     setReportError(null);
     try {
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/closer-report`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...buildReportPrompt(ctx, transcriptRef.current, elapsedRef.current, reason),
-          schema: REPORT_RESPONSE_SCHEMA,
-        }),
-      });
-      if (!res.ok) {
-        let detail = `report request failed (${res.status})`;
-        try {
-          const body = await res.json();
-          if (body?.class) detail = `${body.class}: ${body.error}`;
-        } catch {
-          // non-JSON error body — keep the generic detail
-        }
-        throw new Error(detail);
-      }
-      const raw = await res.json();
+      // The function owns the prompt and schema; we send only the scenario
+      // id, the (capped) transcript and the duration. Check locally first so
+      // a call with nothing to report doesn't spend a daily grant.
+      const scenarioId = encodeScenarioId(ctx);
+      if (!scenarioId) throw new Error("this call's scenario isn't in the catalog");
+      const payload = {
+        scenarioId,
+        transcript: capTranscript(transcriptRef.current),
+        durationSeconds: Math.max(0, Math.min(3600, Math.round(elapsedRef.current))),
+      };
+      const check = validateCloserReportInput(payload);
+      if (!check.ok) throw new Error(`no AI report: ${check.error}`);
+      const raw = await callProviderFunction("closer-report", "report", payload);
       const parsed = normalizeReport(raw);
       if (!parsed) throw new Error("report was not parseable");
       setReport(parsed);

@@ -212,8 +212,8 @@ export default function CallAnalysis(props: CallAnalysisProps) {
       </div>
 
       {error && (
-        <div className="glass rounded-xl px-4 py-3 text-xs text-amber-200/90 text-center">
-          The AI coach couldn't load — showing instant stats instead.
+        <div role="status" className="glass rounded-xl px-4 py-3 text-xs text-amber-200/90 text-center">
+          The AI coach couldn't load ({error}) — showing instant stats instead.
         </div>
       )}
 
