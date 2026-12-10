@@ -21,11 +21,39 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Branch 
 - `sessionClock.now()` mixes PCM anchors (chunk start time, 256 ms chunks) with frame anchors (current time) → sawtooth; the Deepgram origin is read from it.
 - Stop closes sockets immediately (no EndOfStream / CloseStream); Free Practice doesn't disconnect Deepgram on Stop at all (only on unmount), and the review is built before any late final could arrive.
 
+### Recordings
+| Recording | What | Notes |
+|---|---|---|
+| `2026-12-10T17-49-30-free` | early attempt (25.6 s) | not used |
+| `2026-12-10T17-50-16-free` | (a) Free Practice, 60 s natural speech | user saw: Block chip before the first word, several chips per pause, purple on fluent words ("the", "this", "so", "detecting") |
+
+**Plan change (user, 2026-12-10):** recordings b–d are replaced by the ground-truth test scripts T1–T10 in `C:\Users\ahmad\Documents\bolo-test-scripts.md` (structured copy: `src/lib/debug/testScripts.ts`). Each is recorded in Free Practice with `?debug=1`, one at a time; after each, run `npm run check:rec -- latest --script Tn` (pre-fills `labels.json` from the script and prints a one-line verdict) and report the result before the next. Then the Closer recording (e).
+
+### Evidence from recording (a) (`npm run check:rec -- 2026-12-10T17-50-16-free`)
+- Provider audio started at 1.79 s (Speechmatics) and 2.56 s (Deepgram): everything before was never sent.
+- App placement error: Speechmatics words −256 ms (clock pinned at SM `onopen`, SM counts from its first received sample); Deepgram 0 ms.
+- 75 of 120 tokens tagged disfluent: `revision` ×56 (rule E in `deepgramDisfluency.ts` fires whenever an interim word near the same start had different text, which is normal ASR revision), `block` ×4 (rule F checks `isSpeaking()` when the final ARRIVES, i.e. while the user is talking again, not during the gap).
+- The "Block 1.0 s" before "hello" is the DSP lane firing on the silence right after the mic opened (audio 0.0–0.9 s).
+- Same pause drawn several times: DSP block + token block + word-tag block + pause chip (hesitation/thinking/awkward).
+
+### Tools added
+- `npm run check:rec -- [<id>|latest] [--script Tn] [--run <replay>]`: timing facts, label pre-fill, verdict (hits on the right word/gap, misses, false alarms, markers per moment).
+
 ### Next
-- Record sessions a–e with the user, label them, run replays, write the layer-by-layer diagnosis and the Phase 1 summary.
+- T1 → T10 with the user, then Closer (e). Then the layer-by-layer diagnosis and the Phase 1 summary.
 
 ### Open questions
 - None yet.
 
+## Phase 3 direction (decided by the user, 2026-12-10)
+- Silence alone is never a block. A pause is a pause unless there is evidence of struggle (e.g. a tense or abrupt onset after the gap, partial sound attempts, or the provider marking a fragment).
+- One moment = one event = one marker. A single fused event model; delete the separate chip systems that each draw their own marker for the same interval.
+- Precision first: the live view shows only high-confidence events. Thorough analysis runs after Stop. Uncertain events show as "possible".
+- Seriously evaluate phoneme-level recognition (a wav2vec2-style phoneme CTC model, which tends to keep "b b b brother" and stretched sounds that word-level ASR erases), aligned against the word transcript, as the main post-session detector. Plus the provider's own fragment/filler signals and word-duration anomalies for prolongations.
+- Success target on the test scripts: T1, T2 and T10 produce zero stutter/block events, and every expected event lands on the right word or gap.
+
+## Other fixes
+- Topic Wheel landed on the row two above the highlighted one (`82ac07c`).
+
 ## Environment notes
-- The user's dev server on :5173 predates the recorder; restart `npm run dev` so the recordings endpoint exists. Port 5174 is also taken by another process; Claude used :5188 for headless replays.
+- `npm run dev` on :5173 was restarted by Claude on 2026-12-10 so the recordings endpoint exists. Port 5174 is taken by an unrelated process.
