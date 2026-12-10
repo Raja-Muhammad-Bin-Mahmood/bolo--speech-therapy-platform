@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Mic, Flame, LogOut, User } from "lucide-react";
+import { Mic, Flame, LogOut, User, Menu, X, Check } from "lucide-react";
 import { motion } from "framer-motion";
 import { useAuth } from "../context/AuthContext";
 import AuthModal from "./AuthModal";
@@ -22,6 +22,46 @@ export default function Navbar() {
   const isHome = location.pathname === "/";
   const { user, isLocal, streak, signOut } = useAuth();
   const [authOpen, setAuthOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const isActiveLink = (href: string) =>
+    location.pathname === href ||
+    (href !== "/dashboard" && location.pathname.startsWith(href));
+
+  // Close the phone menu whenever the route changes.
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [location.pathname]);
+
+  // Phone menu: focus the first link on open, Escape closes and returns focus
+  // to the button, a click outside closes it.
+  useEffect(() => {
+    if (!menuOpen) return;
+    menuRef.current?.querySelector<HTMLElement>("a")?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    };
+    const onPointer = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!menuRef.current?.contains(t) && !menuButtonRef.current?.contains(t)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointer);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointer);
+    };
+  }, [menuOpen]);
+
+  const focusRing =
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-deep-space";
 
   const displayName = user
     ? isLocal
@@ -59,7 +99,7 @@ export default function Navbar() {
                 <a
                   key={link.label}
                   href={link.href}
-                  className="hover:text-white transition-colors duration-200"
+                  className={`hover:text-white transition-colors duration-200 rounded ${focusRing}`}
                 >
                   {link.label}
                 </a>
@@ -68,15 +108,15 @@ export default function Navbar() {
           ) : (
             <div className="hidden md:flex items-center gap-1 text-sm text-soft-gray bg-white/[0.03] rounded-full p-0.5">
               {appLinks.map((link) => {
-                const isActive = location.pathname === link.href ||
-                  (link.href !== "/dashboard" && location.pathname.startsWith(link.href));
+                const isActive = isActiveLink(link.href);
                 return (
                   <Link
                     key={link.label}
                     to={link.href}
-                    className={`px-3 py-1.5 rounded-full transition-all duration-200 ${
+                    aria-current={isActive ? "page" : undefined}
+                    className={`px-3 py-1.5 rounded-full transition-all duration-200 ${focusRing} ${
                       isActive
-                        ? "bg-primary/20 text-white font-medium"
+                        ? "bg-primary/20 text-white font-semibold underline decoration-2 underline-offset-4"
                         : "text-soft-gray/60 hover:text-white"
                     }`}
                   >
@@ -89,6 +129,20 @@ export default function Navbar() {
 
           {/* Spacer */}
           <div className="flex-1" />
+
+          {/* Phone menu button (the inline links are hidden below md) */}
+          <button
+            ref={menuButtonRef}
+            type="button"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-expanded={menuOpen}
+            aria-controls="phone-nav-menu"
+            aria-label={menuOpen ? "Close menu" : "Open menu"}
+            className={`md:hidden -my-1 flex items-center gap-1.5 rounded-full px-3 py-2 text-sm text-white bg-white/[0.06] border border-white/[0.12] hover:bg-white/[0.12] transition-colors cursor-pointer ${focusRing}`}
+          >
+            {menuOpen ? <X className="w-4 h-4" aria-hidden="true" /> : <Menu className="w-4 h-4" aria-hidden="true" />}
+            <span>Menu</span>
+          </button>
 
           {/* Auth area */}
           <div className="flex items-center gap-2">
@@ -145,6 +199,49 @@ export default function Navbar() {
             )}
           </div>
         </motion.div>
+
+        {menuOpen && (
+          <div
+            ref={menuRef}
+            id="phone-nav-menu"
+            className="md:hidden absolute top-full left-4 right-4 mt-2 glass-strong rounded-2xl border border-white/[0.12] bg-deep-space/95 p-2 shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
+          >
+            <ul className="flex flex-col gap-1">
+              {(isHome ? navLinks : appLinks).map((link) => {
+                const isActive = !isHome && isActiveLink(link.href);
+                const cls = `flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-base transition-colors ${focusRing} ${
+                  isActive
+                    ? "bg-primary/25 text-white font-semibold border-l-4 border-white"
+                    : "text-soft-gray hover:text-white hover:bg-white/[0.06] border-l-4 border-transparent"
+                }`;
+                const inner = (
+                  <>
+                    <span>{link.label}</span>
+                    {isActive && (
+                      <span className="flex items-center gap-1 text-xs font-normal text-white/80">
+                        <Check className="w-4 h-4" aria-hidden="true" />
+                        current page
+                      </span>
+                    )}
+                  </>
+                );
+                return (
+                  <li key={link.label}>
+                    {isHome ? (
+                      <a href={link.href} className={cls} onClick={() => setMenuOpen(false)}>
+                        {inner}
+                      </a>
+                    ) : (
+                      <Link to={link.href} aria-current={isActive ? "page" : undefined} className={cls}>
+                        {inner}
+                      </Link>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
       </nav>
 
       <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} allowDemo />

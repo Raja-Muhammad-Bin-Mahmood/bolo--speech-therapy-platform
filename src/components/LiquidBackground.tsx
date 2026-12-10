@@ -17,7 +17,7 @@ export default function LiquidBackground() {
   }, []);
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-0">
+    <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden">
       {/* Base deep-space void */}
       <div className="absolute inset-0 bg-deep-space" />
 

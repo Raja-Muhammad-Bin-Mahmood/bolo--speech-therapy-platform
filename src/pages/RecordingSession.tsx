@@ -757,7 +757,7 @@ export default function RecordingSession() {
       <Navbar />
 
       {/* ─── Ambient Background ─────────────────────────── */}
-      <div className="fixed inset-0 pointer-events-none">
+      <div className="fixed inset-0 pointer-events-none overflow-hidden">
         <div className="absolute inset-0 bg-gradient-to-b from-deep-space via-dark-lavender/[0.08] to-deep-space" />
         <div className="absolute top-1/3 left-1/4 w-[500px] h-[500px] rounded-full bg-neon-purple/[0.04] blur-[120px]" />
         <div className="absolute bottom-1/4 right-1/4 w-[400px] h-[400px] rounded-full bg-electric-violet/[0.03] blur-[100px]" />
@@ -1092,7 +1092,7 @@ export default function RecordingSession() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-30 flex items-center justify-center"
+            className="fixed inset-0 z-30 flex items-center justify-center overflow-hidden"
           >
             {/* Ambient background */}
             <div className="absolute inset-0 bg-deep-space/90 backdrop-blur-md" />
