@@ -17,7 +17,13 @@
  * Nothing here modifies detection, transcription or analysis.
  */
 import { supabase } from "./supabase";
-import { loadUserEvents, type UserAccount } from "./manualAnnotations";
+import {
+  loadUserEvents,
+  reviewStatusOf,
+  type OfficialDisfluencyEvent,
+  type PersistResult,
+  type UserAccount,
+} from "./manualAnnotations";
 import type {
   CompletedExercise,
   ExerciseCategory,
@@ -98,12 +104,13 @@ export async function loadTrainingHistory(
 ): Promise<CompletedExercise[]> {
   if (!user.isLocal) {
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from(TABLE)
         .select("*")
         .eq("user_id", user.id)
         .order("completed_at", { ascending: false })
         .limit(500);
+      if (error) console.warn(`[BOLO·persist] load training failed — ${error.message}`);
       return (data ?? []).map(fromRow);
     } catch {
       return [];
@@ -117,20 +124,26 @@ export async function loadTrainingHistory(
 export async function saveTrainingCompletion(
   user: UserAccount,
   c: CompletedExercise
-): Promise<void> {
+): Promise<PersistResult> {
   if (!user.isLocal) {
     try {
-      await supabase.from(TABLE).upsert(toRow(c, user.id), {
+      const { error } = await supabase.from(TABLE).upsert(toRow(c, user.id), {
         onConflict: "id",
       });
-    } catch {
-      // best-effort
+      if (error) {
+        console.warn(`[BOLO·persist] save training failed — ${error.message}`);
+        return { ok: false, error: error.message };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      console.warn(`[BOLO·persist] save training failed — ${err?.message ?? err}`);
+      return { ok: false, error: String(err?.message ?? err) };
     }
-    return;
   }
   const byId = new Map(loadLocal(user.id).map((x) => [x.id, x]));
   byId.set(c.id, c);
   saveLocal(user.id, [...byId.values()]);
+  return { ok: true };
 }
 
 // ─── Profile builder (reuses EXISTING saved speech data) ────────────────
@@ -148,6 +161,42 @@ export interface SessionSignals {
 }
 
 /**
+ * Pure tally of the user's reviewed events (exported for tests).
+ *
+ *   • Stutter-like events count toward onsets ONLY once the user confirmed
+ *     them (manual events are confirmed by creation). Unreviewed automatic
+ *     guesses and dismissed events never shape long-term coaching.
+ *   • Fillers are ordinary words the transcript already contains, so they
+ *     count unless the user dismissed them.
+ */
+export function tallyReviewedEvents(events: OfficialDisfluencyEvent[]) {
+  const onsetCounts = new Map<string, number>();
+  const manualOnsets = new Map<string, number>();
+  const fillerCounts = new Map<string, number>();
+  let manualStutterCount = 0;
+
+  for (const e of events) {
+    const status = reviewStatusOf(e);
+    if (status === "dismissed") continue;
+    if (e.type === "filler") {
+      const w = (e.word ?? "").toLowerCase().replace(/[^a-z]/g, "");
+      if (w) fillerCounts.set(w, (fillerCounts.get(w) ?? 0) + 1);
+      continue;
+    }
+    if (status !== "confirmed") continue;
+    if (e.firstLetter) {
+      const l = e.firstLetter.toLowerCase();
+      onsetCounts.set(l, (onsetCounts.get(l) ?? 0) + 1);
+      if (e.source === "manual") {
+        manualOnsets.set(l, (manualOnsets.get(l) ?? 0) + 1);
+        manualStutterCount += 1;
+      }
+    }
+  }
+  return { onsetCounts, manualOnsets, fillerCounts, manualStutterCount };
+}
+
+/**
  * Assemble the training profile from the user's SAVED speech data.
  *
  * Primary source: the account-level official disfluency events (the same
@@ -162,30 +211,8 @@ export async function buildTrainingProfile(
 ): Promise<TrainingProfile> {
   const account = user ?? { id: "guest", isLocal: true };
   const events = await loadUserEvents(account);
-
-  const onsetCounts = new Map<string, number>();
-  const manualOnsets = new Map<string, number>();
-  const fillerCounts = new Map<string, number>();
-  let manualStutterCount = 0;
-
-  for (const e of events) {
-    if (e.type === "filler") {
-      const w = (e.word ?? "").toLowerCase().replace(/[^a-z]/g, "");
-      if (w) fillerCounts.set(w, (fillerCounts.get(w) ?? 0) + 1);
-      continue;
-    }
-    if (e.firstLetter) {
-      const l = e.firstLetter.toLowerCase();
-      onsetCounts.set(l, (onsetCounts.get(l) ?? 0) + 1);
-      if (e.source === "manual") {
-        manualOnsets.set(l, (manualOnsets.get(l) ?? 0) + 1);
-        manualStutterCount += 1;
-      }
-    }
-  }
-
-  const hasAccountData = onsetCounts.size > 0 || fillerCounts.size > 0;
-  void hasAccountData;
+  const { onsetCounts, manualOnsets, fillerCounts, manualStutterCount } =
+    tallyReviewedEvents(events);
 
   // Fallback: session-level onsets / fillers only when the account is empty.
   if (onsetCounts.size === 0 && Array.isArray(session?.onsets)) {

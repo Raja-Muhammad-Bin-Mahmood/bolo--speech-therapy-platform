@@ -35,6 +35,22 @@ interface AuthContextType extends AuthState {
 const LOCAL_USER_KEY = "bolo_local_user";
 const LOCAL_STREAK_KEY = "bolo_streak";
 const LOCAL_SESSIONS_KEY = "bolo_sessions";
+/** Survives sign-out so a returning guest on this browser keeps the same id
+ *  — and with it their saved reviews, markers and training history, which
+ *  are all keyed by user id. */
+const LOCAL_STABLE_ID_KEY = "bolo_local_user_id";
+
+function stableLocalId(): string {
+  try {
+    const existing =
+      localStorage.getItem(LOCAL_STABLE_ID_KEY) ?? getLocalUser()?.id ?? null;
+    const id = existing ?? "demo-user-" + Date.now();
+    localStorage.setItem(LOCAL_STABLE_ID_KEY, id);
+    return id;
+  } catch {
+    return "demo-user-" + Date.now();
+  }
+}
 
 function getLocalUser(): LocalProfile | null {
   try {
@@ -242,7 +258,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // ── Demo Login (localStorage fallback) ─────────────────────────
   const demoLogin = useCallback((displayName?: string) => {
     const profile: LocalProfile = {
-      id: "demo-user-" + Date.now(),
+      id: stableLocalId(),
       email: "demo@bolo.app",
       displayName: displayName || "Demo User",
       createdAt: Date.now(),

@@ -19,7 +19,10 @@ export interface TaggedWord {
 }
 
 export interface SessionScore {
-  /** 0-100 composite ring score */
+  /** False when too little speech was transcribed to score honestly — the
+   *  UI then shows no score instead of a number built from noise. */
+  scorable: boolean;
+  /** 0-100 composite ring score (0 when not scorable) */
   score: number;
   fluencyPenalty: number;
   pacingPenalty: number;
@@ -310,12 +313,19 @@ function computePace(taggedWords: TaggedWord[]): SessionScore["pace"] {
 
 // ─── Pure score calculator (Phase 5, shared engine) ─────────────────────
 
+/** Below this many transcribed words a score would mostly reflect noise or
+ *  a failed transcript, so none is given. */
+export const MIN_SCORABLE_WORDS = 3;
+
 export function computeSessionScore(
   taggedWords: TaggedWord[],
   acousticEvents: AcousticEvent[],
   pauseEvents: PauseEvent[] = []
 ): SessionScore {
   const totalWords = taggedWords.length;
+  if (totalWords < MIN_SCORABLE_WORDS) {
+    return unscorableSession(taggedWords, pauseEvents);
+  }
 
   let fillers = 0;
   for (const tw of taggedWords) {
@@ -413,6 +423,7 @@ export function computeSessionScore(
   const avgConfidence = totalWords > 0 ? totalConf / totalWords : 1;
 
   return {
+    scorable: true,
     score,
     fluencyPenalty,
     pacingPenalty,
@@ -430,6 +441,48 @@ export function computeSessionScore(
     pace,
     reasons,
     pauses: pauseStats,
+  };
+}
+
+/** Too little speech: no penalties, no score, one honest reason. Acoustic
+ *  events without words around them are not counted as stuttering. */
+function unscorableSession(
+  taggedWords: TaggedWord[],
+  pauseEvents: PauseEvent[]
+): SessionScore {
+  const totalWords = taggedWords.length;
+  void pauseEvents; // pauses between no words aren't hesitations
+  return {
+    scorable: false,
+    score: 0,
+    fluencyPenalty: 0,
+    pacingPenalty: 0,
+    clarityPenalty: 0,
+    totalWords,
+    fillers: taggedWords.filter((t) => t.tag === "filler").length,
+    blocks: 0,
+    repetitions: 0,
+    prolongations: 0,
+    stutters: 0,
+    stammers: 0,
+    disfluencyRate: 0,
+    wpm: 0,
+    avgConfidence: 0,
+    pace: { wpm: 0, zone: "green", trend: "steady", label: "Not enough speech to measure pace." },
+    reasons: [
+      totalWords === 0
+        ? "Not enough speech to score — Bolo didn't receive any transcribed words. If you were speaking, the transcription service may not have connected."
+        : `Not enough speech to score — Bolo heard ${totalWords} word${totalWords === 1 ? "" : "s"}. Try speaking a little longer.`,
+    ],
+    pauses: {
+      total: 0,
+      thinking: 0,
+      awkward: 0,
+      severe: 0,
+      totalMs: 0,
+      longestMs: 0,
+      avgMs: 0,
+    },
   };
 }
 

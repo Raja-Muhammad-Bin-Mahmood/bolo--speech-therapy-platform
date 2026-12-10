@@ -19,7 +19,12 @@ interface PaceMeterProps {
  * - full:    prominent bar + all readouts (Free Speech Mode)
  * - session: medium card (Unprompted mode HUD)
  */
-function PaceMeterBase({ snapshot, variant = "full", className }: PaceMeterProps) {
+function PaceMeterBase({ snapshot: raw, variant = "full", className }: PaceMeterProps) {
+  // Until real speech arrives, show no number rather than the engine's
+  // internal 140 WPM baseline.
+  const snapshot: PaceSnapshot = raw.pending
+    ? { ...raw, rollingWpm: 0, currentWpm: 0 }
+    : raw;
   if (variant === "compact") {
     return <CompactPace snapshot={snapshot} className={className} />;
   }
@@ -47,6 +52,16 @@ const STATE_LABELS: Record<PaceState, string> = {
   fast: "Fast",
   unstable: "Unstable",
 };
+
+const PENDING_COLOR = "#A3A3B5";
+
+function stateColor(s: PaceSnapshot): string {
+  return s.pending ? PENDING_COLOR : STATE_COLORS[s.paceState];
+}
+
+function stateLabel(s: PaceSnapshot): string {
+  return s.pending ? "Listening" : STATE_LABELS[s.paceState];
+}
 
 const TREND_ICON: Record<PaceTrend, React.ComponentType<{ className?: string }>> = {
   slowing_down: TrendingDown,
@@ -113,7 +128,7 @@ function TrendTag({ trend }: { trend: PaceTrend }) {
 // ─── Compact (Script Mode) ───────────────────────────────────────────
 
 function CompactPace({ snapshot, className }: { snapshot: PaceSnapshot; className?: string }) {
-  const color = STATE_COLORS[snapshot.paceState];
+  const color = stateColor(snapshot);
   return (
     <div className={`flex items-center gap-2.5 min-w-[120px] ${className ?? ""}`}>
       <span
@@ -126,10 +141,10 @@ function CompactPace({ snapshot, className }: { snapshot: PaceSnapshot; classNam
       >
         <Gauge className="w-3 h-3" />
         {snapshot.rollingWpm > 0 ? `${snapshot.rollingWpm}` : "—"} WPM
-        <span className="opacity-70">· {STATE_LABELS[snapshot.paceState]}</span>
+        <span className="opacity-70">· {stateLabel(snapshot)}</span>
       </span>
       <div className="flex-1 min-w-[64px]">
-        <PaceAxis wpm={snapshot.rollingWpm} height="h-1.5" markerSize="w-2.5 h-2.5" />
+        <PaceAxis wpm={snapshot.rollingWpm} showMarker={!snapshot.pending} height="h-1.5" markerSize="w-2.5 h-2.5" />
       </div>
     </div>
   );
@@ -138,7 +153,7 @@ function CompactPace({ snapshot, className }: { snapshot: PaceSnapshot; classNam
 // ─── Full (Free Speech Mode — most visual) ───────────────────────────
 
 function FullPace({ snapshot, className }: { snapshot: PaceSnapshot; className?: string }) {
-  const color = STATE_COLORS[snapshot.paceState];
+  const color = stateColor(snapshot);
   const clarityColor =
     snapshot.clarityScore >= 80 ? "#34D399" : snapshot.clarityScore >= 60 ? "#FBBF24" : "#F87171";
 
@@ -155,7 +170,7 @@ function FullPace({ snapshot, className }: { snapshot: PaceSnapshot; className?:
             className="text-[10px] px-2 py-0.5 rounded-full font-mono"
             style={{ color, backgroundColor: `${color}18`, border: `1px solid ${color}30` }}
           >
-            {STATE_LABELS[snapshot.paceState]}
+            {stateLabel(snapshot)}
           </span>
         </div>
       </div>
@@ -179,13 +194,13 @@ function FullPace({ snapshot, className }: { snapshot: PaceSnapshot; className?:
         <div className="ml-auto text-right">
           <p className="text-[10px] text-soft-gray/50 uppercase tracking-wide">Clarity</p>
           <p className="font-heading text-lg font-bold tabular-nums leading-none" style={{ color: clarityColor }}>
-            {snapshot.clarityScore}
+            {snapshot.pending ? "—" : snapshot.clarityScore}
           </p>
         </div>
       </div>
 
       {/* The pace bar — rises with speed, falls with slow, band shown clearly */}
-      <PaceAxis wpm={snapshot.rollingWpm} height="h-2.5" markerSize="w-3.5 h-3.5" />
+      <PaceAxis wpm={snapshot.rollingWpm} showMarker={!snapshot.pending} height="h-2.5" markerSize="w-3.5 h-3.5" />
 
       {/* Band legend + pause impact */}
       <div className="flex items-center justify-between mt-2">
@@ -211,7 +226,7 @@ function FullPace({ snapshot, className }: { snapshot: PaceSnapshot; className?:
 // ─── Session (Unprompted mode — sits left of the neon timer) ────────
 
 function SessionPace({ snapshot, className }: { snapshot: PaceSnapshot; className?: string }) {
-  const color = STATE_COLORS[snapshot.paceState];
+  const color = stateColor(snapshot);
   return (
     <div className={`glass rounded-2xl p-4 ${className ?? ""}`}>
       <div className="flex items-center gap-2 mb-2">
@@ -225,7 +240,7 @@ function SessionPace({ snapshot, className }: { snapshot: PaceSnapshot; classNam
             border: `1px solid ${color}30`,
           }}
         >
-          {STATE_LABELS[snapshot.paceState]}
+          {stateLabel(snapshot)}
         </span>
       </div>
 
@@ -235,7 +250,7 @@ function SessionPace({ snapshot, className }: { snapshot: PaceSnapshot; classNam
       </p>
 
       <div className="mt-2.5">
-        <PaceAxis wpm={snapshot.rollingWpm} height="h-1.5" markerSize="w-2.5 h-2.5" />
+        <PaceAxis wpm={snapshot.rollingWpm} showMarker={!snapshot.pending} height="h-1.5" markerSize="w-2.5 h-2.5" />
       </div>
 
       <div className="mt-2">

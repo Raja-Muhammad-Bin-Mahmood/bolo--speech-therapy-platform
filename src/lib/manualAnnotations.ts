@@ -70,9 +70,36 @@ export interface OfficialDisfluencyEvent {
   timeMs: number;
   /** "automatic" (detected live) | "manual" (user-confirmed). */
   source: "automatic" | "manual";
+  /** The user's verdict. Automatic events start as "suggested" and only
+   *  count toward onsets / coaching once the user confirms them. Manual
+   *  events are user-created, so they start "confirmed". Older saved events
+   *  have no status: read them through `reviewStatusOf()`. */
+  reviewStatus?: ReviewStatus;
   utterance?: number | null;
   sentence?: string | null;
   createdAt: string;
+}
+
+// ─── Review status ──────────────────────────────────────────────────────
+
+export type ReviewStatus = "suggested" | "confirmed" | "dismissed";
+
+/** Effective status, including events saved before review status existed:
+ *  automatic → "suggested", manual → "confirmed". */
+export function reviewStatusOf(e: Pick<OfficialDisfluencyEvent, "reviewStatus" | "source">): ReviewStatus {
+  if (e.reviewStatus) return e.reviewStatus;
+  return e.source === "manual" ? "confirmed" : "suggested";
+}
+
+/** Counts toward long-term onset history and coaching (stutter-like). */
+export function countsAsConfirmed(e: Pick<OfficialDisfluencyEvent, "reviewStatus" | "source">): boolean {
+  return reviewStatusOf(e) === "confirmed";
+}
+
+/** Result of a persistence call — failures are reported, never swallowed. */
+export interface PersistResult {
+  ok: boolean;
+  error?: string;
 }
 
 // ─── IDs ────────────────────────────────────────────────────────────────
@@ -118,6 +145,7 @@ export function manualEventFromToken(
     type,
     timeMs: t.startTimeMs,
     source: "manual",
+    reviewStatus: "confirmed",
     utterance: utterance ?? null,
     sentence: sentence ?? null,
     createdAt: new Date().toISOString(),
@@ -151,11 +179,13 @@ function loadLocal(userId: string): LocalStore {
   }
 }
 
-function saveLocal(userId: string, store: LocalStore): void {
+function saveLocal(userId: string, store: LocalStore): PersistResult {
   try {
     localStorage.setItem(localKey(userId), JSON.stringify(store));
-  } catch {
-    // best-effort — persistence is never allowed to break the session
+    return { ok: true };
+  } catch (err) {
+    // Never breaks the session, but the caller is told (e.g. storage full).
+    return reportFailure("save to this browser", err);
   }
 }
 
@@ -172,6 +202,7 @@ function toEventRow(e: OfficialDisfluencyEvent, userId: string) {
     type: e.type,
     time_ms: e.timeMs,
     source: e.source,
+    review_status: reviewStatusOf(e),
     utterance: e.utterance ?? null,
     sentence: e.sentence ?? null,
     created_at: e.createdAt,
@@ -188,6 +219,7 @@ function fromEventRow(r: any): OfficialDisfluencyEvent {
     type: r.type,
     timeMs: r.time_ms,
     source: r.source,
+    reviewStatus: r.review_status ?? undefined,
     utterance: r.utterance,
     sentence: r.sentence,
     createdAt: r.created_at,
@@ -215,6 +247,29 @@ function fromMarkerRow(r: any): SessionMarker {
   };
 }
 
+// ─── Supabase helpers ───────────────────────────────────────────────────
+
+/** supabase-js returns `{ error }` instead of throwing, so a try/catch alone
+ *  never sees a failed write. Every call goes through this to report it. */
+function describeError(err: unknown): string {
+  if (!err) return "unknown error";
+  if (typeof err === "string") return err;
+  const e = err as { message?: string; code?: string };
+  return [e.code, e.message].filter(Boolean).join(": ") || "unknown error";
+}
+
+/** True when the database predates the `review_status` column (migration
+ *  supabase/migrations/20261210_review_status.sql not applied yet). */
+function isMissingReviewColumn(err: unknown): boolean {
+  return /review_status/i.test(describeError(err));
+}
+
+function reportFailure(what: string, err: unknown): PersistResult {
+  const error = describeError(err);
+  console.warn(`[BOLO·persist] ${what} failed — ${error}`);
+  return { ok: false, error };
+}
+
 // ─── Public persistence API ─────────────────────────────────────────────
 
 /** Persist markers to the user's account (Supabase when logged in, local
@@ -222,22 +277,23 @@ function fromMarkerRow(r: any): SessionMarker {
 export async function persistMarkers(
   user: UserAccount,
   markers: SessionMarker[]
-): Promise<void> {
-  if (markers.length === 0) return;
+): Promise<PersistResult> {
+  if (markers.length === 0) return { ok: true };
   if (!user.isLocal) {
     try {
-      await supabase
+      const { error } = await supabase
         .from(MARKER_TABLE)
         .upsert(markers.map((m) => toMarkerRow(m, user.id)), { onConflict: "id" });
-    } catch {
-      // best-effort
+      if (error) return reportFailure("save markers", error);
+      return { ok: true };
+    } catch (err) {
+      return reportFailure("save markers", err);
     }
-    return;
   }
   const store = loadLocal(user.id);
   const byId = new Map(store.markers.map((m) => [m.id, m]));
   for (const m of markers) byId.set(m.id, m);
-  saveLocal(user.id, { ...store, markers: sortMarkers([...byId.values()]) });
+  return saveLocal(user.id, { ...store, markers: sortMarkers([...byId.values()]) });
 }
 
 /** Markers for one session (the session's own markers, chronological). */
@@ -247,45 +303,100 @@ export async function loadSessionMarkers(
 ): Promise<SessionMarker[]> {
   if (!user.isLocal) {
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from(MARKER_TABLE)
         .select("*")
         .eq("user_id", user.id)
         .eq("session_id", sessionId);
+      if (error) reportFailure("load markers", error);
       return sortMarkers((data ?? []).map(fromMarkerRow));
-    } catch {
+    } catch (err) {
+      reportFailure("load markers", err);
       return [];
     }
   }
   return sortMarkers(loadLocal(user.id).markers.filter((m) => m.sessionId === sessionId));
 }
 
+const eventKey = (e: OfficialDisfluencyEvent) => `${e.sessionId}|${e.tokenId}|${e.source}`;
+
 /** Persist official disfluency events (automatic AND manual). Idempotent:
  *  unique per (session_id, token_id, source) — saving a session twice or
- *  re-confirming an annotation never duplicates a row. */
+ *  re-confirming an annotation never duplicates a row, and never overwrites
+ *  a review decision the user already made. */
 export async function persistEvents(
   user: UserAccount,
   events: OfficialDisfluencyEvent[]
-): Promise<void> {
-  if (events.length === 0) return;
+): Promise<PersistResult> {
+  if (events.length === 0) return { ok: true };
   if (!user.isLocal) {
     try {
-      await supabase
-        .from(EVENT_TABLE)
-        .upsert(events.map((e) => toEventRow(e, user.id)), {
-          onConflict: "session_id,token_id,source",
-          ignoreDuplicates: true,
-        });
-    } catch {
-      // best-effort
+      const rows = events.map((e) => toEventRow(e, user.id));
+      const opts = { onConflict: "session_id,token_id,source", ignoreDuplicates: true };
+      let { error } = await supabase.from(EVENT_TABLE).upsert(rows, opts);
+      if (error && isMissingReviewColumn(error)) {
+        // Older schema: keep saving the events, just without the status.
+        console.warn("[BOLO·persist] review_status column missing — apply supabase/migrations/20261210_review_status.sql");
+        const legacy = rows.map(({ review_status: _omit, ...rest }) => rest);
+        ({ error } = await supabase.from(EVENT_TABLE).upsert(legacy, opts));
+      }
+      if (error) return reportFailure("save events", error);
+      return { ok: true };
+    } catch (err) {
+      return reportFailure("save events", err);
     }
-    return;
   }
   const store = loadLocal(user.id);
-  const key = (e: OfficialDisfluencyEvent) => `${e.sessionId}|${e.tokenId}|${e.source}`;
-  const byKey = new Map(store.events.map((e) => [key(e), e]));
-  for (const e of events) byKey.set(key(e), e);
-  saveLocal(user.id, { ...store, events: sortEvents([...byKey.values()]) });
+  const byKey = new Map(store.events.map((e) => [eventKey(e), e]));
+  for (const e of events) {
+    // Same rule as ignoreDuplicates on Supabase: an existing record (and the
+    // user's verdict on it) wins over a re-save of the same event.
+    if (!byKey.has(eventKey(e))) byKey.set(eventKey(e), e);
+  }
+  return saveLocal(user.id, { ...store, events: sortEvents([...byKey.values()]) });
+}
+
+/** Record the user's verdict on one event: confirm it, dismiss it, or put it
+ *  back to "suggested". Returns the updated event on success. */
+export async function setEventReviewStatus(
+  user: UserAccount,
+  event: OfficialDisfluencyEvent,
+  status: ReviewStatus
+): Promise<PersistResult & { event?: OfficialDisfluencyEvent }> {
+  const updated: OfficialDisfluencyEvent = { ...event, reviewStatus: status };
+  if (!user.isLocal) {
+    try {
+      const { error } = await supabase
+        .from(EVENT_TABLE)
+        .update({ review_status: status })
+        .eq("user_id", user.id)
+        .eq("session_id", event.sessionId)
+        .eq("token_id", event.tokenId)
+        .eq("source", event.source);
+      if (error) {
+        if (isMissingReviewColumn(error)) {
+          return reportFailure(
+            "save review",
+            "the database needs the review_status column (supabase/migrations/20261210_review_status.sql)"
+          );
+        }
+        return reportFailure("save review", error);
+      }
+      return { ok: true, event: updated };
+    } catch (err) {
+      return reportFailure("save review", err);
+    }
+  }
+  const store = loadLocal(user.id);
+  let found = false;
+  const events = store.events.map((e) => {
+    if (eventKey(e) !== eventKey(event)) return e;
+    found = true;
+    return updated;
+  });
+  if (!found) events.push(updated);
+  const res = saveLocal(user.id, { ...store, events: sortEvents(events) });
+  return res.ok ? { ok: true, event: updated } : res;
 }
 
 /** All official events for one session (automatic + manual). */
@@ -295,13 +406,15 @@ export async function loadSessionEvents(
 ): Promise<OfficialDisfluencyEvent[]> {
   if (!user.isLocal) {
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from(EVENT_TABLE)
         .select("*")
         .eq("user_id", user.id)
         .eq("session_id", sessionId);
+      if (error) reportFailure("load session events", error);
       return sortEvents((data ?? []).map(fromEventRow));
-    } catch {
+    } catch (err) {
+      reportFailure("load session events", err);
       return [];
     }
   }
@@ -315,35 +428,44 @@ export async function loadUserEvents(
 ): Promise<OfficialDisfluencyEvent[]> {
   if (!user.isLocal) {
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from(EVENT_TABLE)
         .select("*")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false })
         .limit(2000);
+      if (error) reportFailure("load events", error);
       return sortEvents((data ?? []).map(fromEventRow));
-    } catch {
+    } catch (err) {
+      reportFailure("load events", err);
       return [];
     }
   }
   return sortEvents(loadLocal(user.id).events);
 }
 
-/** USER-LEVEL ONSET-LETTER HISTORY — aggregated from the user's official
- *  events (stutter-like only; fillers always keep their COMPLETE word and
- *  are excluded here). Returns per-letter counts, e.g. s:3, r:1. The
- *  individual event records remain available via loadUserEvents(). */
-export async function getOnsetLetterHistory(
-  user: UserAccount
-): Promise<{ letter: string; count: number }[]> {
-  const events = await loadUserEvents(user);
+/** Pure aggregate: per-letter counts of CONFIRMED stutter-like events.
+ *  Fillers keep their full word and are excluded; suggested (unreviewed)
+ *  and dismissed events never enter the long-term history. */
+export function aggregateConfirmedOnsets(
+  events: OfficialDisfluencyEvent[]
+): { letter: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const e of events) {
-    if (e.type === "filler") continue; // fillers keep the full word
+    if (e.type === "filler") continue;
     if (!e.firstLetter) continue;
+    if (!countsAsConfirmed(e)) continue;
     counts.set(e.firstLetter, (counts.get(e.firstLetter) ?? 0) + 1);
   }
   return [...counts.entries()]
     .map(([letter, count]) => ({ letter, count }))
     .sort((a, b) => b.count - a.count || a.letter.localeCompare(b.letter));
+}
+
+/** USER-LEVEL ONSET-LETTER HISTORY — confirmed stutter-like events only.
+ *  The individual event records remain available via loadUserEvents(). */
+export async function getOnsetLetterHistory(
+  user: UserAccount
+): Promise<{ letter: string; count: number }[]> {
+  return aggregateConfirmedOnsets(await loadUserEvents(user));
 }

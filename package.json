@@ -7,7 +7,11 @@
     "predev": "node scripts/kill-stale-vite.mjs",
     "dev": "vite --port 5173 --strictPort",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node scripts/runUnitTests.mjs",
+    "test:matcher": "node scripts/testScriptMatcher.mjs",
+    "harness:dsp": "esbuild scripts/runDspHarness.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/bolo-tests/dsp-harness.mjs --log-level=warning && node node_modules/.cache/bolo-tests/dsp-harness.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.16.0",

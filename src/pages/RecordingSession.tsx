@@ -36,6 +36,7 @@ import PaceMeter from "../components/PaceMeter";
 import RecordButton from "../components/RecordButton";
 import SensorSidebar from "../components/SensorSidebar";
 import TelemetryPanel from "../components/TelemetryPanel";
+import { isDebugUI } from "../lib/debugFlags";
 import { useAudioCapture } from "../hooks/useAudioCapture";
 import { useAnalyserSensor } from "../hooks/useAnalyserSensor";
 import { useSpeechmaticsWS } from "../hooks/useSpeechmaticsWS";
@@ -111,6 +112,8 @@ interface TickerItem {
 export default function RecordingSession() {
   const navigate = useNavigate();
   const { user, isLocal, saveSessionData } = useAuth();
+  // Raw sensor telemetry is a developer tool (?debug=1), not user feedback.
+  const [debugUI] = useState(() => isDebugUI());
 
   const [phase, setPhase] = useState<Phase>("topic");
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
@@ -651,6 +654,7 @@ export default function RecordingSession() {
           type: d.type,
           timeMs: d.timeMs,
           source: "automatic" as const,
+          reviewStatus: "suggested" as const,
           utterance: d.utterance,
           sentence: d.sentence,
           createdAt: new Date().toISOString(),
@@ -660,7 +664,9 @@ export default function RecordingSession() {
     }
 
     try {
-      saveSessionData(finalScore.score);
+      // A session with no transcribed speech isn't a practice result — it
+      // must not drag down the average or extend the streak.
+      if (finalScore.scorable) saveSessionData(finalScore.score);
     } catch {
       // non-critical — history persistence is best-effort
     }
@@ -671,6 +677,7 @@ export default function RecordingSession() {
       navigate("/analysis", {
         state: {
           topic: selectedTopic,
+          scorable: finalScore.scorable,
           clarityScore: Math.max(0, Math.round(100 - finalScore.clarityPenalty)),
           fluencyScore: Math.max(0, Math.round(100 - finalScore.fluencyPenalty)),
           overallScore: finalScore.score,
@@ -803,7 +810,7 @@ export default function RecordingSession() {
             {/* Developer telemetry rail — LEFT edge: live ΔE / ZCR / RMS
                 meters + detection counters. Same physics that drive the
                 stutter/stammer detector. Coexists with the main UI. */}
-            <TelemetryPanel sensor={sensor} isRecording={isRecording} />
+            {debugUI && <TelemetryPanel sensor={sensor} isRecording={isRecording} />}
 
             <div className="relative z-10 flex flex-col min-h-full pt-16 pb-8 px-4 md:px-8 max-w-3xl mx-auto">
               {/* ── Header ─────────────────────────────────── */}
@@ -887,7 +894,7 @@ export default function RecordingSession() {
                 <div className="grid grid-cols-3 md:grid-cols-6 gap-2 mb-6">
                   <MetricChip
                     label="Score"
-                    value={score.score}
+                    value={score.scorable ? score.score : "—"}
                     color="#BD8CFF"
                     accent
                   />
@@ -921,9 +928,14 @@ export default function RecordingSession() {
                   {/* Center stage — sensor left, pace right, timer + waveform center */}
                   <div className="flex items-start justify-center gap-5 md:gap-8">
                     {/* Sensor meters — LEFT: RMS / ZCR / ΔEnergy drive detection */}
-                    <div className="hidden sm:flex flex-col items-center justify-center w-40 shrink-0 pt-3 glass-subtle rounded-2xl py-4">
-                      <SensorSidebar sensor={sensor} isRecording={isRecording} />
-                    </div>
+                    {debugUI ? (
+                      <div className="hidden sm:flex flex-col items-center justify-center w-40 shrink-0 pt-3 glass-subtle rounded-2xl py-4">
+                        <SensorSidebar sensor={sensor} isRecording={isRecording} />
+                      </div>
+                    ) : (
+                      // Keeps the timer centred opposite the pace card.
+                      <div className="hidden sm:block w-40 shrink-0" aria-hidden />
+                    )}
 
                     {/* Timer — center, unboxed, rolls down like an Apple clock */}
                     <div className="flex flex-col items-center gap-4 flex-1 min-w-0">

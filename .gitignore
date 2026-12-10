@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Test bundles written by scripts/testScriptMatcher.mjs
+scripts/.testMatcherBundle.cjs

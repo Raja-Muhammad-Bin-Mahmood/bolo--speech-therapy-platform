@@ -140,6 +140,7 @@ export function buildAnalysisPayload(opts: AnalysisPayloadOptions) {
   return {
     topic,
     mode,
+    scorable: finalScore.scorable,
     clarityScore: Math.max(0, Math.round(100 - finalScore.clarityPenalty)),
     fluencyScore: Math.max(0, Math.round(100 - finalScore.fluencyPenalty)),
     overallScore: finalScore.score,

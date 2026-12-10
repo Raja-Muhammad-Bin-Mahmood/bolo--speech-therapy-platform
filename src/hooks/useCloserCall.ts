@@ -394,6 +394,7 @@ export function useCloserCall() {
               type: d.type,
               timeMs: d.timeMs,
               source: "automatic" as const,
+              reviewStatus: "suggested" as const,
               utterance: d.utterance,
               sentence: d.sentence,
               createdAt: new Date().toISOString(),
@@ -403,7 +404,7 @@ export function useCloserCall() {
         }
 
         try {
-          saveSessionData(payload.overallScore);
+          if (payload.scorable) saveSessionData(payload.overallScore);
         } catch {
           // non-critical — history persistence is best-effort
         }

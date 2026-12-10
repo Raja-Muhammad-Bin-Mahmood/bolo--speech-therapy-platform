@@ -42,10 +42,14 @@ import { useAuth } from "../context/AuthContext";
 import {
   loadSessionEvents,
   getOnsetLetterHistory,
+  reviewStatusOf,
+  setEventReviewStatus,
   type OfficialDisfluencyEvent,
+  type ReviewStatus,
   type SessionMarker,
   type UserAccount,
 } from "../lib/manualAnnotations";
+import EventReviewList from "../components/EventReviewList";
 
 // ─── Stat Card ──────────────────────────────────────────────────────────
 
@@ -176,6 +180,8 @@ export default function Analysis() {
   const topic = data?.topic ?? "General";
 
   const overallScore = data?.overallScore ?? Math.round((clarityScore + fluencyScore) / 2);
+  // Older payloads have no flag: treat a session with no words as unscorable.
+  const scorable: boolean = data?.scorable ?? totalWords > 0;
 
   // ── Sensor session data (Phase 1 — raw physics layer) ────────────
   const sensorSession: SensorSession | null = data?.sensorSession ?? null;
@@ -385,6 +391,29 @@ export default function Analysis() {
     []
   );
 
+  // ── REVIEW: the user confirms or dismisses what Bolo noticed ─────────
+  // Bumped after every saved verdict so account-level aggregates reload.
+  const [reviewVersion, setReviewVersion] = useState(0);
+  const handleReview = useCallback(
+    async (
+      event: OfficialDisfluencyEvent,
+      status: ReviewStatus
+    ): Promise<string | null> => {
+      if (!account) return "nobody is signed in";
+      const res = await setEventReviewStatus(account, event, status);
+      if (!res.ok || !res.event) return res.error ?? "unknown error";
+      const saved = res.event;
+      const key = (e: OfficialDisfluencyEvent) =>
+        `${e.sessionId}|${e.tokenId}|${e.source}`;
+      setOfficialEvents((prev) =>
+        prev.map((e) => (key(e) === key(saved) ? saved : e))
+      );
+      setReviewVersion((v) => v + 1);
+      return null;
+    },
+    [account]
+  );
+
   // ── COMMON ONSETS (account-level onset-letter data) ───────────────────
   // The SAME saved records that drive the manual-annotation review — loaded
   // for the personalized-exercise entry point. Nothing is re-detected.
@@ -402,7 +431,7 @@ export default function Analysis() {
     return () => {
       alive = false;
     };
-  }, [account]);
+  }, [account, reviewVersion]);
 
   // Originating mode — free (default, Free Speech doesn't set a mode field),
   // "script" or "closer". Carried to the training system so completions are
@@ -422,8 +451,18 @@ export default function Analysis() {
     }
     return transcriptTokens.map((t: TranscriptToken) => {
       if (!manualAnnotatedTokenIds.has(t.id)) return t;
-      const evt = officialEvents.find((e) => e.tokenId === t.id);
-      if (!evt) return t;
+      const forToken = officialEvents.filter((e) => e.tokenId === t.id);
+      // A kept (non-dismissed) event wins; a manual one over an automatic one.
+      const evt =
+        forToken.find((e) => e.source === "manual" && reviewStatusOf(e) !== "dismissed") ??
+        forToken.find((e) => reviewStatusOf(e) !== "dismissed");
+      if (!evt) {
+        // Every event on this word was dismissed by the user: show it as an
+        // ordinary word, whatever the live detector tagged.
+        if (forToken.length === 0) return t;
+        // (`locked` also reads as "disfluent" to the transcript renderer.)
+        return { ...t, disfluency: null, isDisfluency: false, disfluencyType: undefined, locked: false };
+      }
       return {
         ...t,
         // Attach the structured disfluency tag so the existing renderer
@@ -765,9 +804,29 @@ export default function Analysis() {
           transition={{ delay: 0.1 }}
           className="flex items-center justify-center gap-8 md:gap-12 mb-10"
         >
-          <ScoreRing value={overallScore} label="Overall" radius={40} strokeWidth={5} />
-          <ScoreRing value={clarityScore} label="Clarity" radius={32} strokeWidth={4} />
-          <ScoreRing value={fluencyScore} label="Fluency" radius={32} strokeWidth={4} />
+          {scorable ? (
+            <>
+              <ScoreRing value={overallScore} label="Overall" radius={40} strokeWidth={5} />
+              <ScoreRing value={clarityScore} label="Clarity" radius={32} strokeWidth={4} />
+              <ScoreRing value={fluencyScore} label="Fluency" radius={32} strokeWidth={4} />
+            </>
+          ) : (
+            <div
+              className="glass rounded-2xl px-6 py-5 max-w-md text-center"
+              role="status"
+              data-testid="no-score"
+            >
+              <p className="font-heading text-3xl font-bold text-white/80 mb-1" aria-hidden>
+                —
+              </p>
+              <p className="text-sm text-white font-medium mb-1">No score for this session</p>
+              <p className="text-xs text-soft-gray/70 leading-relaxed">
+                {totalWords === 0
+                  ? "Bolo didn't receive any transcribed words, so there is nothing fair to score. If you were speaking, the transcription service may not have connected."
+                  : `Bolo heard only ${totalWords} word${totalWords === 1 ? "" : "s"} — speak a little longer for a score.`}
+              </p>
+            </div>
+          )}
         </motion.div>
 
         {/* Stats Grid */}
@@ -1332,6 +1391,22 @@ export default function Analysis() {
                 </div>
               </div>
             )}
+          </motion.div>
+        )}
+
+        {/* ── What Bolo noticed: confirm / dismiss each suggestion ─────── */}
+        {officialEvents.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.3 }}
+            className="mb-8"
+          >
+            <EventReviewList
+              events={officialEvents}
+              onReview={handleReview}
+              canSave={!!account}
+            />
           </motion.div>
         )}
 

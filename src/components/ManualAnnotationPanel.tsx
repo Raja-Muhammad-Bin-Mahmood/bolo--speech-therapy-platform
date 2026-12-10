@@ -29,6 +29,7 @@ import { deriveUtterances } from "../lib/sessionDisfluencies";
 import {
   getOnsetLetterHistory,
   manualEventFromToken,
+  reviewStatusOf,
   persistEvents,
   type OfficialDisfluencyEvent,
   type SessionMarker,
@@ -82,6 +83,9 @@ export default function ManualAnnotationPanel({
   const annotatedByToken = useMemo(() => {
     const m = new Map<string, { type: string; source: string }>();
     for (const e of existingEvents) {
+      // A dismissed suggestion frees the word: the user can re-annotate it
+      // with the right type (e.g. Bolo said "block", it was a repetition).
+      if (reviewStatusOf(e) === "dismissed") continue;
       if (e.tokenId) m.set(e.tokenId, { type: e.type, source: e.source });
     }
     return m;
@@ -174,7 +178,12 @@ export default function ManualAnnotationPanel({
         );
       }
       if (created.length > 0) {
-        await persistEvents(account, created);
+        const res = await persistEvents(account, created);
+        if (!res.ok) {
+          setJustSaved(`Couldn't save: ${res.error ?? "unknown error"}`);
+          setSaving(false);
+          return;
+        }
         onAnnotated?.(created);
         setJustSaved(`${created.length} ${created.length === 1 ? "annotation" : "annotations"} saved`);
         setSelectedIds(new Set());

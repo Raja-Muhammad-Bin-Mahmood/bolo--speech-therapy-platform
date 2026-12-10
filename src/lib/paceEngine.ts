@@ -25,6 +25,10 @@ export interface PaceSnapshot {
   pauseImpact: number;
   clarityScore: number;
   speechTimeMs: number;
+  /** True while too little speech has arrived to measure pace (the engine
+   *  holds a neutral baseline internally). UIs show "listening", not a
+   *  number the user didn't produce. */
+  pending?: boolean;
   wordsInWindow: number;
 }
 
@@ -132,6 +136,7 @@ export function baselineSnapshot(now = performance.now()): PaceSnapshot {
     clarityScore: 85,
     speechTimeMs: 0,
     wordsInWindow: 0,
+    pending: true,
   };
 }
 
