@@ -17,14 +17,23 @@ Functions: `deepgram-token`, `speechmatics-token`, `gemini-live-token`,
 `supabase/functions/_shared/`. Rollback source: `supabase/functions-deployed/`
 (gitignored copy of what is live now).
 
-## What is live now (read-only, 2026-12-10)
+## What is live now (deployed 2026-12-10 through MCP, from commit 1954434)
 
-| function | live version | verify_jwt | rollback source |
+| function | live version | verify_jwt | previous version (rollback source) |
 |---|---|---|---|
-| deepgram-token | 5 | false | functions-deployed/deepgram-token/index.ts |
-| speechmatics-token | 15 | false | functions-deployed/speechmatics-token/index.ts + deno.json (import map) |
-| gemini-live-token | 9 | false | functions-deployed/gemini-live-token/index.ts |
-| closer-report | 10 | false | functions-deployed/closer-report/index.ts |
+| speechmatics-token | 16 | true | 15: functions-deployed/speechmatics-token/index.ts + deno.json (import map) |
+| deepgram-token | 6 | true | 5: functions-deployed/deepgram-token/index.ts |
+| gemini-live-token | 10 | true | 9: functions-deployed/gemini-live-token/index.ts |
+| closer-report | 11 | true | 10: functions-deployed/closer-report/index.ts |
+
+Every function passed checks a–e and the signed-in call f (section 4):
+- speechmatics-token: token minted.
+- deepgram-token: grant mode, the browser WebSocket opened with negotiated subprotocol `bearer`, so `key` mode isn't needed.
+- gemini-live-token: the ephemeral token opened a Live session up to `setupComplete`.
+- closer-report: 200 after about 90 s; an invalid signed-in request got 400 and its grant was refunded.
+
+The nested upload layout (`<fn>/index.ts` + `_shared/*.ts`, `entrypoint_path: <fn>/index.ts`) worked first time.
+`ALLOWED_ORIGINS` is not set. The functions use the built-in default `http://localhost:5173`.
 
 ## Why this order
 
@@ -126,8 +135,8 @@ an array of `{name, content}` that "should include the entrypoint, deno.json,
 and any relative dependencies"; `entrypoint_path` and `verify_jwt` are
 separate arguments. The live functions keep their uploaded files under a
 `source/` root with relative paths intact (for example `source/index.ts` and
-`source/deno.json` for speechmatics-token). The nested layout above has not
-been tried yet. If the first deploy fails to bundle, try
+`source/deno.json` for speechmatics-token). The nested layout above worked for
+all four functions on 2026-12-10. If a later deploy fails to bundle, try
 `entrypoint_path: index.ts` with files `index.ts` and `../_shared/<file>.ts`.
 If that fails too, use the GitHub Action under "Fallback". After every
 deploy, `list_edge_functions` must show a new version with `verify_jwt: true`.
