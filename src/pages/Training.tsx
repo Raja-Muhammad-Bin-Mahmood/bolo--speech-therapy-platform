@@ -103,6 +103,7 @@ export default function Training() {
   const [history, setHistory] = useState<CompletedExercise[]>([]);
   const [active, setActive] = useState<ExerciseRecommendation | null>(null);
   const [justCompleted, setJustCompleted] = useState<CompletedExercise | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [allFilter, setAllFilter] = useState<ExerciseCategory | "all">("all");
 
@@ -135,7 +136,8 @@ export default function Training() {
   const handleExerciseDone = useCallback(
     async (ce: CompletedExercise) => {
       const account = user ? { id: user.id, isLocal } : { id: "guest", isLocal: true };
-      await saveTrainingCompletion(account, ce);
+      const res = await saveTrainingCompletion(account, ce);
+      setSaveError(res.ok ? null : res.error ?? "unknown error");
       setHistory((prev) =>
         [ce, ...prev].sort((a, b) => b.completedAt.localeCompare(a.completedAt))
       );
@@ -237,6 +239,7 @@ export default function Training() {
               <DoneView
                 completed={justCompleted}
                 originMode={originMode}
+                saveError={saveError}
                 onContinue={backToDashboard}
               />
             </motion.div>
@@ -818,10 +821,12 @@ function RunScreen({
 function DoneView({
   completed,
   originMode,
+  saveError,
   onContinue,
 }: {
   completed: CompletedExercise;
   originMode: string | null;
+  saveError: string | null;
   onContinue: () => void;
 }) {
   return (
@@ -840,9 +845,19 @@ function DoneView({
       </h1>
       <p className="text-sm text-soft-gray/70 max-w-sm mx-auto mb-6">
         <span className="text-white font-medium">{completed.exerciseName}</span>{" "}
-        saved to your progress — practice adds up, one comfortable minute at a
-        time.
+        {saveError
+          ? "is done — practice adds up, one comfortable minute at a time."
+          : "saved to your progress — practice adds up, one comfortable minute at a time."}
       </p>
+      {saveError && (
+        <p
+          role="alert"
+          className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-xl px-4 py-3 max-w-sm mx-auto mb-6"
+        >
+          This exercise wasn't saved to your account ({saveError}). It will
+          show in this visit's list but may be gone after a reload.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-center gap-2 mb-8">
         <span className="inline-flex items-center gap-1.5 text-[11px] px-3 py-1 rounded-full bg-white/5 text-soft-gray/80">
