@@ -25,6 +25,7 @@ import {
   capTranscript,
   decodeScenarioId,
   encodeScenarioId,
+  toReportOutcome,
   validateCloserReportInput,
 } from "../supabase/functions/_shared/closerReport";
 import { CUSTOMER_NAMES, MOODS, PERSONAS, PRODUCTS } from "../supabase/functions/_shared/closerCatalog";
@@ -276,7 +277,35 @@ test("scenario ids round-trip through the shared catalog; unknown ids are reject
   }
 });
 
-test("closer-report accepts only {scenarioId, transcript, durationSeconds}", () => {
+test("closer-report: optional outcome is validated, mapped from the client, and used in the prompt", () => {
+  const base = { scenarioId: "v1.3.1.2.0", transcript: [line("user", "hi")], durationSeconds: 5 };
+  const noOutcome = validateCloserReportInput(base);
+  assert.ok(noOutcome.ok);
+  if (noOutcome.ok) assert.equal(noOutcome.value.outcome, undefined);
+
+  for (const o of ["user_ended", "customer_hung_up", "timeout", "connection_lost", "error"]) {
+    const v = validateCloserReportInput({ ...base, outcome: o });
+    assert.ok(v.ok, o);
+    if (v.ok) assert.equal(v.value.outcome, o);
+  }
+  for (const bad of ["customer-hung-up", "won", "", null, 3, {}]) {
+    assert.equal(validateCloserReportInput({ ...base, outcome: bad }).ok, false, String(bad));
+  }
+
+  // Client CallOutcome values map onto the wire enum.
+  assert.equal(toReportOutcome("customer-hung-up"), "customer_hung_up");
+  assert.equal(toReportOutcome("connection-lost"), "connection_lost");
+  assert.equal(toReportOutcome("user-ended"), "user_ended");
+  assert.equal(toReportOutcome("nonsense"), null);
+  assert.equal(toReportOutcome(undefined), null);
+
+  const dropped = buildReportPrompt(ctx, base.transcript, 5, "connection_lost").user;
+  assert.match(dropped, /How the call ended: the connection dropped/);
+  assert.match(buildReportPrompt(ctx, base.transcript, 5, "customer_hung_up").user, /the customer hung up/);
+  assert.match(buildReportPrompt(ctx, base.transcript, 5).user, /How the call ended: not reported/);
+});
+
+test("closer-report accepts only {scenarioId, transcript, durationSeconds, outcome?}", () => {
   const ok = validateCloserReportInput({
     scenarioId: "v1.3.1.2.0",
     transcript: [line("customer", "Hello?"), line("user", "Hi, I'm calling about a laptop.", 2)],

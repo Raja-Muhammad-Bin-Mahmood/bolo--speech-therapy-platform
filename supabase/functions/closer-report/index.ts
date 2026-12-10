@@ -12,7 +12,8 @@ import {
 /**
  * closer-report — post-call sales coaching report.
  *
- * The client sends ONLY { scenarioId, transcript, durationSeconds }. The
+ * The client sends ONLY { scenarioId, transcript, durationSeconds } plus an
+ * optional outcome (how the call ended). The
  * system prompt, the report prompt and the JSON schema live here
  * (../_shared/closerReport.ts), so the Gemini key can no longer be used to
  * run arbitrary prompts. Requires a signed-in, non-anonymous user, an
@@ -72,7 +73,12 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const { system, user } = buildReportPrompt(v.scenario, v.value.transcript, v.value.durationSeconds);
+    const { system, user } = buildReportPrompt(
+      v.scenario,
+      v.value.transcript,
+      v.value.durationSeconds,
+      v.value.outcome
+    );
     const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
     const result = await ai.models.generateContent({
       model: REPORT_MODEL,

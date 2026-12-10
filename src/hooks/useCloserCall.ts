@@ -33,6 +33,7 @@ import { callProviderFunction } from "../lib/providerAccess";
 import {
   capTranscript,
   encodeScenarioId,
+  toReportOutcome,
   validateCloserReportInput,
 } from "../../supabase/functions/_shared/closerReport.ts";
 import { useAuth } from "../context/AuthContext";
@@ -252,7 +253,9 @@ export function useCloserCall() {
     setReportError(null);
     try {
       // The function owns the prompt and schema; we send only the scenario
-      // id, the (capped) transcript and the duration. Check locally first so
+      // id, the (capped) transcript, the duration and how the call ended
+      // (the server tells the model not to blame the caller for a dropped
+      // line). Check locally first so
       // a call with nothing to report doesn't spend a daily grant.
       const scenarioId = encodeScenarioId(ctx);
       if (!scenarioId) throw new Error("this call's scenario isn't in the catalog");
@@ -260,6 +263,7 @@ export function useCloserCall() {
         scenarioId,
         transcript: capTranscript(transcriptRef.current),
         durationSeconds: Math.max(0, Math.min(3600, Math.round(elapsedRef.current))),
+        ...(toReportOutcome(reason) ? { outcome: toReportOutcome(reason)! } : {}),
       };
       const check = validateCloserReportInput(payload);
       if (!check.ok) throw new Error(`no AI report: ${check.error}`);
