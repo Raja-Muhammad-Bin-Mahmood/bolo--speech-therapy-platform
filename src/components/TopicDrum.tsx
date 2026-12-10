@@ -27,6 +27,9 @@ const TOPIC_POOL = [
   "What's a small thing that brings you joy every day?",
 ];
 
+/** The highlighted (selectable) row of the five visible rows. */
+const CENTER_ROW = 2;
+
 // ─── Audio helpers (Web Audio API for the pull-lever sounds) ────────────
 
 function useAudioEngine() {
@@ -133,7 +136,9 @@ export default function TopicDrum({ onSelect, onBack: _onBack }: TopicDrumProps)
         setSpinOffset(finalOffset);
         playLatch();
         setIsSpinning(false);
-        setSelectedIndex(finalOffset);
+        // The highlighted row is CENTER_ROW below the window's top row
+        // (spinOffset), so that is the topic that was landed on.
+        setSelectedIndex((finalOffset + CENTER_ROW) % allTopics.length);
       }
     }, 80 + ticks * 20);
   }, [isSpinning, allTopics.length, playSpin, playClick, playLatch]);
@@ -176,7 +181,7 @@ export default function TopicDrum({ onSelect, onBack: _onBack }: TopicDrumProps)
           <div className="flex gap-6">
             <div className="flex-1 space-y-1.5 mb-4">
               {visibleTopics.map((topic, idx) => {
-                const isCenter = idx === 2;
+                const isCenter = idx === CENTER_ROW;
                 const isSelected = selectedIndex !== null &&
                   allTopics[(spinOffset + idx) % allTopics.length] === allTopics[selectedIndex];
 
