@@ -96,6 +96,34 @@
   --glass-bg-strong: rgba(255, 255, 255, 0.10);
   --glass-border-strong: rgba(255, 255, 255, 0.18);
 
+  /* ===== Design tokens (see CLAUDE.md "Design rules") =====
+     Values below are the ones the app already used, named — no new colours. */
+
+  /* Type scale: Tailwind's xs/sm/base/lg/xl/… plus the two micro sizes the
+     app already used as text-[10px] / text-[11px]. */
+  --text-micro: 0.625rem;
+  --text-micro--line-height: 0.875rem;
+  --text-caption: 0.6875rem;
+  --text-caption--line-height: 1rem;
+
+  /* Radii: controls are pills, cards are 1rem (rounded-2xl), panels 1.5rem
+     (rounded-3xl), icon tiles 0.75rem (rounded-xl). */
+  --radius-control: 9999px;
+  --radius-tile: 0.75rem;
+  --radius-card: 1rem;
+  --radius-panel: 1.5rem;
+
+  /* Shadows (existing values). */
+  --shadow-float: 0 8px 32px rgba(0, 0, 0, 0.4);
+  --shadow-menu: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --shadow-glow-sm: 0 0 15px rgba(189, 140, 255, 0.15);
+  --shadow-glow: 0 0 30px rgba(189, 140, 255, 0.2), 0 0 60px rgba(109, 86, 255, 0.1);
+  --shadow-glow-lg: 0 0 50px rgba(189, 140, 255, 0.25), 0 0 100px rgba(109, 86, 255, 0.12);
+
+  /* Easing (existing curves). */
+  --ease-liquid: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.55, 0, 1, 0.45);
+
   /* ===== Animations ===== */
   --animate-pulse-glow: pulse-glow 4s ease-in-out infinite;
   --animate-drift: drift 20s linear infinite;
@@ -197,6 +225,42 @@
   }
 }
 
+/* ===== Runtime tokens (not Tailwind utilities) ===== */
+:root {
+  /* Spacing: Tailwind's 0.25rem step is the grid. Layout rhythm used by the
+     primitives: 0.5rem inside controls, 1rem between related items,
+     1.5rem card padding, 2.5rem between sections. */
+  --space-control: 0.5rem;
+  --space-item: 1rem;
+  --space-card: 1.5rem;
+  --space-section: 2.5rem;
+
+  /* Motion durations (existing values). */
+  --motion-press: 150ms;
+  --motion-fast: 200ms;
+  --motion-base: 300ms;
+  --motion-enter: 500ms;
+  --motion-page: 700ms;
+
+  /* Glass materials: background, border and blur per material. The
+     specular edge reuses the material's own border colour. */
+  --glass-subtle-bg: rgba(255, 255, 255, 0.03);
+  --glass-subtle-border: rgba(255, 255, 255, 0.06);
+  --glass-subtle-blur: 8px;
+  --glass-regular-bg: rgba(255, 255, 255, 0.06);
+  --glass-regular-border: rgba(255, 255, 255, 0.12);
+  --glass-regular-blur: 16px;
+  --glass-strong-bg: rgba(255, 255, 255, 0.10);
+  --glass-strong-border: rgba(255, 255, 255, 0.18);
+  --glass-strong-blur: 24px;
+
+  /* Solid fallbacks (existing surface colours) for low transparency, high
+     contrast and browsers without backdrop-filter. */
+  --solid-subtle-bg: var(--color-surface-1);
+  --solid-regular-bg: var(--color-surface-2);
+  --solid-strong-bg: var(--color-surface-3);
+}
+
 /* ===== Base ===== */
 html {
   scroll-behavior: smooth;
@@ -219,24 +283,76 @@ body {
 
 /* ===== Glass utilities ===== */
 .glass {
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--glass-regular-bg);
+  backdrop-filter: blur(var(--glass-regular-blur));
+  -webkit-backdrop-filter: blur(var(--glass-regular-blur));
+  border: 1px solid var(--glass-regular-border);
 }
 
 .glass-strong {
-  background: rgba(255, 255, 255, 0.10);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: var(--glass-strong-bg);
+  backdrop-filter: blur(var(--glass-strong-blur));
+  -webkit-backdrop-filter: blur(var(--glass-strong-blur));
+  border: 1px solid var(--glass-strong-border);
 }
 
 .glass-subtle {
-  background: rgba(255, 255, 255, 0.03);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--glass-subtle-bg);
+  backdrop-filter: blur(var(--glass-subtle-blur));
+  -webkit-backdrop-filter: blur(var(--glass-subtle-blur));
+  border: 1px solid var(--glass-subtle-border);
+}
+
+/* Specular edge for floating glass (GlassPanel `floating`): a 1px light
+   line just inside the top edge, in the material's own border colour, so
+   no new colour appears. Drawn as a background layer (not box-shadow) so
+   shadow utilities on the same element still apply. Solid fallbacks below
+   reset it with the background shorthand. */
+.glass-edge {
+  background-image: linear-gradient(to bottom, var(--glass-regular-border) 0, transparent 1px);
+}
+.glass-strong.glass-edge {
+  background-image: linear-gradient(to bottom, var(--glass-strong-border) 0, transparent 1px);
+}
+
+/* ===== Accessibility fallbacks for glass =====
+   1. Low transparency (OS setting or Bolo's own toggle) and
+   2. browsers without backdrop-filter get solid surfaces;
+   3. high contrast gets solid surfaces with the strongest existing border. */
+@media (prefers-reduced-transparency: reduce) {
+  .glass, .glass-strong, .glass-subtle {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .glass { background: var(--solid-regular-bg); }
+  .glass-strong { background: var(--solid-strong-bg); }
+  .glass-subtle { background: var(--solid-subtle-bg); }
+}
+html[data-transparency="reduce"] .glass,
+html[data-transparency="reduce"] .glass-strong,
+html[data-transparency="reduce"] .glass-subtle {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-transparency="reduce"] .glass { background: var(--solid-regular-bg); }
+html[data-transparency="reduce"] .glass-strong { background: var(--solid-strong-bg); }
+html[data-transparency="reduce"] .glass-subtle { background: var(--solid-subtle-bg); }
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass { background: var(--solid-regular-bg); }
+  .glass-strong { background: var(--solid-strong-bg); }
+  .glass-subtle { background: var(--solid-subtle-bg); }
+}
+
+@media (prefers-contrast: more) {
+  .glass, .glass-strong, .glass-subtle {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: var(--glass-strong-border);
+  }
+  .glass { background: var(--solid-regular-bg); }
+  .glass-strong { background: var(--solid-strong-bg); }
+  .glass-subtle { background: var(--solid-subtle-bg); }
 }
 
 /* ===== Luxury Chrome / Metallic ===== */
@@ -350,7 +466,8 @@ body {
   transform: scale(0.97);
 }
 
-/* ===== Respect reduced motion ===== */
+/* ===== Respect reduced motion (OS setting or Bolo's own toggle) =====
+   framer-motion follows the same setting through <MotionConfig> in App. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -358,7 +475,16 @@ body {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
+}
+html[data-motion="reduce"] *,
+html[data-motion="reduce"] *::before,
+html[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 /* ===== Focus visible ===== */

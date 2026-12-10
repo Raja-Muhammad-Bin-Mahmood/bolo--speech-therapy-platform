@@ -1,4 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { MotionConfig } from "framer-motion";
 import { AuthProvider } from "./context/AuthContext";
 import { EvidenceTuningProvider } from "./context/EvidenceTuningContext";
 import Welcome from "./pages/Welcome";
@@ -10,9 +11,13 @@ import Analysis from "./pages/Analysis";
 import Training from "./pages/Training";
 import PageTransition from "./components/PageTransition";
 import DevTuningPanel from "./components/DevTuningPanel";
+import { useDisplayPrefs } from "./lib/displayPrefs";
 
 export default function App() {
+  // Reduced motion: the OS setting ("user") unless Bolo's own toggle forces it.
+  const [prefs] = useDisplayPrefs();
   return (
+    <MotionConfig reducedMotion={prefs.reduceMotion ? "always" : "user"}>
     <AuthProvider>
       <EvidenceTuningProvider>
         <BrowserRouter>
@@ -33,5 +38,6 @@ export default function App() {
         <DevTuningPanel />
       </EvidenceTuningProvider>
     </AuthProvider>
+    </MotionConfig>
   );
 }
