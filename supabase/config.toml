@@ -1,0 +1,19 @@
+# Supabase CLI config for BOLO. Only the edge-function settings are pinned
+# here; everything else uses the CLI defaults.
+project_id = "bolo"
+
+# All provider-token functions require a valid JWT at the gateway, and each
+# function additionally checks for a real, non-anonymous signed-in user
+# (supabase/functions/_shared/guard.ts). The public anon key passes the
+# gateway but is rejected by the function with 401.
+[functions.deepgram-token]
+verify_jwt = true
+
+[functions.speechmatics-token]
+verify_jwt = true
+
+[functions.gemini-live-token]
+verify_jwt = true
+
+[functions.closer-report]
+verify_jwt = true
