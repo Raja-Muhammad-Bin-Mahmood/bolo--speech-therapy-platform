@@ -28,3 +28,6 @@ scripts/.testMatcherBundle.cjs
 
 # Deployed edge function source pulled read-only from the live project (reference only)
 supabase/functions-deployed/
+
+# Design screenshots + colour inventories (scripts/designSnapshots.mjs)
+design-snapshots/
