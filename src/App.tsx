@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { MotionConfig } from "framer-motion";
 import { AuthProvider } from "./context/AuthContext";
@@ -12,6 +13,9 @@ import Training from "./pages/Training";
 import PageTransition from "./components/PageTransition";
 import DevTuningPanel from "./components/DevTuningPanel";
 import { useDisplayPrefs } from "./lib/displayPrefs";
+
+// Dev-only ground-truth labelling for debug recordings (not in production builds).
+const LabelRecording = import.meta.env.DEV ? lazy(() => import("./pages/debug/LabelRecording")) : null;
 
 export default function App() {
   // Reduced motion: the OS setting ("user") unless Bolo's own toggle forces it.
@@ -30,6 +34,16 @@ export default function App() {
               <Route path="/closer" element={<CloserMode />} />
               <Route path="/analysis" element={<Analysis />} />
               <Route path="/training" element={<Training />} />
+              {LabelRecording && (
+                <Route
+                  path="/debug/label"
+                  element={
+                    <Suspense fallback={null}>
+                      <LabelRecording />
+                    </Suspense>
+                  }
+                />
+              )}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </PageTransition>
