@@ -1,7 +1,16 @@
 # Deploy plan — hardened provider functions + matching client
 
 Target: live project `drvjzdxycxgvaeskcbgc`. Written 2026-12-10 on branch
-`improve-review`. Nothing in this plan has been run yet.
+`improve-review`. Updated the same day: step 1 (database) is applied and the
+four debug functions are deleted. There is no deployed Bolo site yet: the
+Supabase Site URL is `http://localhost:3000` and the only redirect URLs are
+app-builder preview domains, so `ALLOWED_ORIGINS` is `http://localhost:5173`
+for now.
+
+**Deploy route: the Supabase MCP server's `deploy_edge_function` tool**
+(`supabase-write`). On this machine the Supabase CLI is blocked by Windows
+Smart App Control. If the MCP route fails, use the GitHub Action under
+"Fallback" below, which runs the CLI on GitHub's runners.
 
 Functions: `deepgram-token`, `speechmatics-token`, `gemini-live-token`,
 `closer-report`. Source: `supabase/functions/<name>/index.ts` plus
@@ -36,23 +45,18 @@ functions:
 So: **database → secrets → client → functions one at a time**. Each function
 can be rolled back on its own.
 
-## 0. Prerequisites (you)
+## 0. Prerequisites
 
-1. Install the Supabase CLI and log in: `supabase login`. Then, from the repo
-   root: `supabase link --project-ref drvjzdxycxgvaeskcbgc`.
-2. Know the deployed client URL(s). They go into `ALLOWED_ORIGINS`.
+1. The `supabase-write` MCP server is connected (it is used for every write
+   below, each one after an explicit "yes").
+2. Know the deployed client URL(s) for `ALLOWED_ORIGINS`. Today there are
+   none, so only `http://localhost:5173`.
 
-## 1. Database: quota table
+## 1. Database: quota table (applied 2026-12-10)
 
-Apply `supabase/migrations/20261210120000_provider_token_grants.sql`, as
-migration name `provider_token_grants`. The MCP `apply_migration` call was
-blocked by the permission classifier, so use one of these:
-
-```bash
-# A) Supabase MCP (supabase-write → apply_migration, name provider_token_grants), or
-# B) Dashboard → SQL editor: paste the file and run it (it runs as one statement batch), or
-# C) CLI: supabase db push   # only if the local migration history matches the live one
-```
+`supabase/migrations/20261210120000_provider_token_grants.sql` was applied
+through MCP `apply_migration` as `provider_token_grants`. The live history
+records it as version `20261210143310`, not the file's `20261210120000`.
 
 Verify (read-only):
 
@@ -68,13 +72,13 @@ select has_function_privilege('service_role',  'public.claim_provider_grant(uuid
 Then run the security advisor. Expect only the INFO lint "RLS enabled, no
 policy" for this table, which is intended.
 
-## 2. Secrets (you, in the dashboard or CLI)
+## 2. Secrets (you, in the dashboard; or MCP `create_edge_function_secret` after a "yes")
 
 Set these under Project Settings → Edge Functions → Secrets:
 
 | name | value |
 |---|---|
-| `ALLOWED_ORIGINS` | `http://localhost:5173,<deployed Bolo URL(s)>` |
+| `ALLOWED_ORIGINS` | `http://localhost:5173` for now. Add the deployed Bolo URL(s), comma-separated, once a site exists. |
 | `PROVIDER_DAILY_LIMIT` | Leave unset. The built-in defaults are 30 per day, and 60 for gemini-live (reconnects). If set, it overrides every provider. Per-provider overrides (`PROVIDER_DAILY_LIMIT_DEEPGRAM`, `_SPEECHMATICS`, `_GEMINI_LIVE`, `_CLOSER_REPORT`) win over it. |
 | `DEEPGRAM_TOKEN_MODE` | `grant` (default), or `key` for the old temp-key path |
 | `DEEPGRAM_KEY_SCOPES` / `DEEPGRAM_KEY_TTL_SECONDS` | only for `key` mode. Defaults are `member` / `600`. |
@@ -85,8 +89,10 @@ so the deployed site would get CORS failures. `SUPABASE_URL` and
 
 ## 3. Client release
 
-Deploy the client from `improve-review` with your usual host, after merging.
-Smoke test while the old functions are still live:
+There is no deployed client yet, so this step is the local dev server from
+`improve-review` (`npm run dev`). Once a real host exists, deploy the client
+before the functions and add its URL to `ALLOWED_ORIGINS`. Smoke test while
+the old functions are still live:
 
 - Signed out, open /session and press record. The page shows "Sign in to use
   live transcription". No request to `/functions/v1/` appears in the Network
@@ -99,10 +105,32 @@ Order: `speechmatics-token` → `deepgram-token` → `gemini-live-token` →
 `closer-report`. Speechmatics goes first because it is the main lane, so a
 problem shows up straight away.
 
-```bash
-supabase functions deploy speechmatics-token --project-ref drvjzdxycxgvaeskcbgc
-# config.toml sets verify_jwt = true for each function; the CLI applies it and bundles ../_shared.
-```
+MCP `deploy_edge_function` uploads a list of files. The functions import
+`../_shared/*.ts`, so upload them with paths relative to `supabase/functions/`
+and point `entrypoint_path` at the function's own `index.ts`:
+
+| function | files (name = path under `supabase/functions/`) |
+|---|---|
+| speechmatics-token | `speechmatics-token/index.ts`, `_shared/guard.ts`, `_shared/runtime.ts` |
+| deepgram-token | `deepgram-token/index.ts`, `_shared/guard.ts`, `_shared/runtime.ts` |
+| gemini-live-token | `gemini-live-token/index.ts`, `_shared/guard.ts`, `_shared/runtime.ts` |
+| closer-report | `closer-report/index.ts`, `_shared/guard.ts`, `_shared/runtime.ts`, `_shared/closerReport.ts`, `_shared/closerCatalog.ts` |
+
+Arguments: `name: <fn>`, `entrypoint_path: <fn>/index.ts`, `verify_jwt: true`,
+no `import_map_path`. The functions use `jsr:` / `npm:` specifiers, so they
+need no import map. `verify_jwt` is set per call; `supabase/config.toml` is
+only read by the CLI.
+
+What the tool schema shows (read 2026-12-10, not yet exercised): `files` is
+an array of `{name, content}` that "should include the entrypoint, deno.json,
+and any relative dependencies"; `entrypoint_path` and `verify_jwt` are
+separate arguments. The live functions keep their uploaded files under a
+`source/` root with relative paths intact (for example `source/index.ts` and
+`source/deno.json` for speechmatics-token). The nested layout above has not
+been tried yet. If the first deploy fails to bundle, try
+`entrypoint_path: index.ts` with files `index.ts` and `../_shared/<file>.ts`.
+If that fails too, use the GitHub Action under "Fallback". After every
+deploy, `list_edge_functions` must show a new version with `verify_jwt: true`.
 
 ### Verify each function before moving on
 
@@ -139,7 +167,8 @@ so do it only after an explicit "yes".
 | gemini-live-token | Closer: start a call | The customer answers |
 | closer-report | Closer: end that call | The AI report loads with no amber banner |
 
-g) The quota row was written (read-only):
+g) The quota row was written (read-only). A call that failed after the guard
+refunds its grant, so only successful calls leave a row:
 
 ```sql
 select provider, count(*) from public.provider_token_grants
@@ -165,18 +194,18 @@ fails for deepgram-token:
 
 ## 5. Rollback (per function)
 
-The rollback restores the exact live source with `verify_jwt = false`:
+The rollback restores the exact pre-hardening source with `verify_jwt =
+false`, through the same MCP tool:
 
-```bash
-# from a scratch folder, not the repo
-mkdir -p rollback/supabase/functions && cd rollback
-cp -r ../bolo--speech-therapy-platform/supabase/functions-deployed/$FN supabase/functions/$FN
-supabase functions deploy $FN --project-ref drvjzdxycxgvaeskcbgc --no-verify-jwt
-```
+| function | `deploy_edge_function` arguments |
+|---|---|
+| deepgram-token | files `index.ts` (from `functions-deployed/deepgram-token/`), `entrypoint_path: index.ts`, `verify_jwt: false` |
+| speechmatics-token | files `index.ts` + `deno.json` (from `functions-deployed/speechmatics-token/`), `entrypoint_path: index.ts`, `import_map_path: deno.json`, `verify_jwt: false` |
+| gemini-live-token | files `index.ts` (from `functions-deployed/gemini-live-token/`), `entrypoint_path: index.ts`, `verify_jwt: false` |
+| closer-report | files `index.ts` (from `functions-deployed/closer-report/`), `entrypoint_path: index.ts`, `verify_jwt: false` |
 
-`speechmatics-token` needs its `deno.json` copied too; the `cp -r` above
-already includes it. Alternatively, use MCP `deploy_edge_function` with
-`verify_jwt: false` and the same files.
+`supabase/functions-deployed/` is gitignored, so it exists only on this
+machine. Copy it somewhere safe before cleaning the checkout.
 
 After a rollback, check that `list_edge_functions` shows `verify_jwt: false`
 and a new version number. A signed-in app call should work again. The new
@@ -186,18 +215,56 @@ Rolling back the client is not needed for a function rollback. If the client
 itself must go back, redeploy the previous client build. It only works with
 the old functions, so roll those back first.
 
-## 6. Debug functions (separate from this release)
+## 6. Debug functions (done)
 
-Delete `gemini-auth-debug`, `gemini-connection-test`, `gemini-model-probe` and
-`debug-model-check`. Nothing in `src/` calls them, and their source is saved
-in `supabase/functions-deployed/`.
+`gemini-auth-debug`, `gemini-connection-test`, `gemini-model-probe` and
+`debug-model-check` were deleted in the dashboard. Their source is kept in
+`supabase/functions-deployed/`.
 
-```bash
-supabase functions delete gemini-auth-debug --project-ref drvjzdxycxgvaeskcbgc
-supabase functions delete gemini-connection-test --project-ref drvjzdxycxgvaeskcbgc
-supabase functions delete gemini-model-probe --project-ref drvjzdxycxgvaeskcbgc
-supabase functions delete debug-model-check --project-ref drvjzdxycxgvaeskcbgc
+## Fallback: deploy from GitHub Actions (CLI on GitHub's runners)
+
+Use this only if the MCP route can't deploy a function. It needs a repo
+secret `SUPABASE_ACCESS_TOKEN`, a personal access token from
+supabase.com → Account → Access Tokens, which you add in GitHub → Settings →
+Secrets and variables → Actions. It runs only by hand (`workflow_dispatch`),
+for one function at a time, from the branch you pick. Save it as
+`.github/workflows/deploy-edge-function.yml`:
+
+```yaml
+name: Deploy one edge function
+
+on:
+  workflow_dispatch:
+    inputs:
+      function:
+        description: Function to deploy
+        required: true
+        type: choice
+        options: [speechmatics-token, deepgram-token, gemini-live-token, closer-report]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-edge-functions
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production   # optional: add required reviewers in GitHub → Environments
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_REF: drvjzdxycxgvaeskcbgc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      # config.toml sets verify_jwt = true per function; the CLI bundles ../_shared.
+      - run: supabase functions deploy "${{ inputs.function }}" --project-ref "$PROJECT_REF"
+      - run: supabase functions list --project-ref "$PROJECT_REF"
 ```
 
-You can also delete them in the dashboard: Edge Functions → function →
-Delete. Verify afterwards with `list_edge_functions`.
+The rollback sources are gitignored, so a rollback can't run from Actions.
+Roll back through MCP (section 5) or the dashboard editor.
