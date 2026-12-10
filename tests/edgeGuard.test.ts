@@ -42,8 +42,9 @@ const ANON_KEY = jwt({ iss: "supabase", ref: "x", role: "anon" });
 const SERVICE_KEY = jwt({ iss: "supabase", ref: "x", role: "service_role" });
 const ANON_USER_TOKEN = jwt({ role: "authenticated", sub: "u2", is_anonymous: true });
 
-function fakeDeps(users: Record<string, AuthUser>, opts: { quotaDown?: boolean } = {}) {
+function fakeDeps(users: Record<string, AuthUser>, opts: { quotaDown?: boolean; refundDown?: boolean } = {}) {
   const grants: string[] = [];
+  const logs: string[] = [];
   const deps: GuardDeps = {
     async getUser(token) {
       return users[token] ?? null;
@@ -55,8 +56,14 @@ function fakeDeps(users: Record<string, AuthUser>, opts: { quotaDown?: boolean }
       grants.push(`${userId}:${provider}`);
       return { allowed: true, used: used + 1 };
     },
+    async refundGrant(userId, provider) {
+      if (opts.refundDown) throw new Error("connection refused");
+      const i = grants.lastIndexOf(`${userId}:${provider}`);
+      if (i >= 0) grants.splice(i, 1);
+    },
+    log: (m) => void logs.push(m),
   };
-  return { deps, grants };
+  return { deps, grants, logs };
 }
 const users = {
   [USER_TOKEN]: { id: "u1", is_anonymous: false },
@@ -201,6 +208,41 @@ test("no Origin (server-to-server) still needs a real user and gets no CORS head
 
 const ctx = { product: PRODUCTS[3]!, customerName: CUSTOMER_NAMES[1]!, persona: PERSONAS[2]!, mood: MOODS[0]! };
 const line = (role: "user" | "customer", text: string, atSec = 1) => ({ role, text, atSec });
+
+test("refund: a failed provider call gives the grant back, once per request, and never throws", async () => {
+  const { deps, grants } = fakeDeps(users);
+  const post = () => req("POST", { Origin: APP, Authorization: `Bearer ${USER_TOKEN}` });
+
+  // Limit 2: use one, refund it (twice — the second call is a no-op), and
+  // the user still has both grants left.
+  const a = await guardRequest(post(), "deepgram", env, deps);
+  assert.equal(a.ok, true);
+  assert.equal(grants.length, 1);
+  if (a.ok) {
+    await a.refund();
+    await a.refund();
+  }
+  assert.equal(grants.length, 0);
+  const b = await guardRequest(post(), "deepgram", env, deps);
+  const c = await guardRequest(post(), "deepgram", env, deps);
+  assert.equal(b.ok && c.ok, true);
+  const d = await guardRequest(post(), "deepgram", env, deps);
+  assert.equal(d.ok, false);
+  if (!d.ok) assert.equal(d.response.status, 429);
+
+  // Refunding one provider's grant leaves other providers alone.
+  const e = await guardRequest(post(), "speechmatics", env, deps);
+  if (e.ok) await e.refund();
+  assert.deepEqual(grants, ["u1:deepgram", "u1:deepgram"]);
+
+  // A refund that fails is logged, not thrown: the caller still answers.
+  const broken = fakeDeps(users, { refundDown: true });
+  const f = await guardRequest(post(), "closer-report", env, broken.deps);
+  assert.equal(f.ok, true);
+  if (f.ok) await f.refund();
+  assert.equal(broken.grants.length, 1);
+  assert.ok(broken.logs.some((l) => l.includes("refund failed")));
+});
 
 test("scenario ids round-trip through the shared catalog; unknown ids are rejected", () => {
   const id = encodeScenarioId(ctx)!;

@@ -21,7 +21,8 @@ import { guard } from "../_shared/runtime.ts";
  *
  * Auth model: requires a signed-in, non-anonymous user, an allowed Origin
  * and a free daily grant (../_shared/guard.ts). Every reconnect mints a new
- * single-use token, so each one counts as a grant.
+ * single-use token, so each one counts as a grant. A failed mint refunds
+ * its grant (g.refund()).
  *
  * Errors are classified (class field) so the client can show a useful,
  * developer-facing message WITHOUT ever displaying the key:
@@ -90,6 +91,7 @@ Deno.serve(async (req: Request) => {
   const json = (body: unknown, status: number) => jsonResponse(body, status, g.cors);
 
   if (!GEMINI_API_KEY) {
+    await g.refund();
     return json(
       {
         class: "missing-secret",
@@ -132,6 +134,7 @@ Deno.serve(async (req: Request) => {
     return json({ token: token.name }, 200);
   } catch (err) {
     console.error("gemini-live-token error:", String(err).slice(0, 300));
+    await g.refund();
     const { cls, message } = classifyError(err);
     return json({ class: cls, error: message }, 500);
   }

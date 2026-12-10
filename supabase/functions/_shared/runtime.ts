@@ -39,6 +39,26 @@ function makeDeps(): GuardDeps {
       const row = Array.isArray(data) ? data[0] : data;
       return { allowed: row?.allowed === true, used: Number(row?.used ?? 0) };
     },
+    async refundGrant(userId, provider) {
+      // claim_provider_grant() doesn't return the row id, and only the count
+      // matters, so refund the newest grant from today for this user +
+      // provider. Service role: RLS has no client policies on this table.
+      const dayStart = new Date();
+      dayStart.setUTCHours(0, 0, 0, 0);
+      const { data, error } = await admin
+        .from("provider_token_grants")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("provider", provider)
+        .gte("created_at", dayStart.toISOString())
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (error) throw new Error(`${error.code ?? ""} ${error.message}`.trim());
+      const id = data?.[0]?.id;
+      if (!id) return;
+      const del = await admin.from("provider_token_grants").delete().eq("id", id);
+      if (del.error) throw new Error(`${del.error.code ?? ""} ${del.error.message}`.trim());
+    },
     log: (m) => console.warn(m),
   };
 }

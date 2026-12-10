@@ -16,6 +16,11 @@
  *   4. Quota: one grant per call, at most `dailyLimit` per user per provider
  *      per UTC day. Over the limit → 429. If the quota store is unreachable
  *      the call is refused (503): no provider spend without accounting.
+ *
+ * A passed guard carries `refund()`. A function calls it when the provider
+ * call fails after the grant was claimed, so failures don't count against
+ * the user's daily limit. It removes at most one grant per request and
+ * never throws.
  */
 
 export type Provider = "deepgram" | "speechmatics" | "gemini-live" | "closer-report";
@@ -47,12 +52,15 @@ export interface GuardDeps {
   getUser(token: string): Promise<AuthUser | null>;
   /** Atomically record one grant if the user is under the limit. */
   claimGrant(userId: string, provider: Provider, dailyLimit: number): Promise<GrantResult>;
+  /** Remove one of today's grants for this user + provider (the refund for
+   *  a provider call that failed after the claim). */
+  refundGrant(userId: string, provider: Provider): Promise<void>;
   /** Server-side log (never sent to the client). */
   log?(message: string): void;
 }
 
 export type GuardResult =
-  | { ok: true; user: AuthUser; cors: Record<string, string> }
+  | { ok: true; user: AuthUser; cors: Record<string, string>; refund: () => Promise<void> }
   | { ok: false; response: Response };
 
 // ─── Env parsing ────────────────────────────────────────────────────────
@@ -236,5 +244,16 @@ export async function guardRequest(
     };
   }
 
-  return { ok: true, user, cors: cors ?? { Vary: "Origin" } };
+  let refunded = false;
+  const refund = async () => {
+    if (refunded) return;
+    refunded = true;
+    try {
+      await deps.refundGrant(user!.id, provider);
+    } catch (err) {
+      deps.log?.(`[guard] ${provider}: refund failed: ${String(err).slice(0, 200)}`);
+    }
+  };
+
+  return { ok: true, user, cors: cors ?? { Vary: "Origin" }, refund };
 }

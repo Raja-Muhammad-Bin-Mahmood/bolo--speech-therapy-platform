@@ -19,7 +19,8 @@ import {
  * allowed Origin and a free daily grant (../_shared/guard.ts).
  *
  * Errors are classified (class field) so the client can show a useful
- * message; raw upstream text is logged here and never returned.
+ * message; raw upstream text is logged here and never returned. Invalid
+ * input and upstream failures refund the grant (g.refund()).
  */
 
 const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY");
@@ -47,6 +48,7 @@ Deno.serve(async (req: Request) => {
 
   if (!GEMINI_API_KEY) {
     console.error("closer-report: GEMINI_API_KEY secret missing");
+    await g.refund();
     return json({ class: "missing-secret", error: "The report service isn't configured." }, 500);
   }
 
@@ -55,14 +57,19 @@ Deno.serve(async (req: Request) => {
   try {
     const text = await req.text();
     if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
+      await g.refund();
       return json({ class: "invalid-input", error: "Request is too large." }, 413);
     }
     body = JSON.parse(text);
   } catch {
+    await g.refund();
     return json({ class: "invalid-input", error: "Body must be JSON." }, 400);
   }
   const v = validateCloserReportInput(body);
-  if (!v.ok) return json({ class: "invalid-input", error: v.error }, 400);
+  if (!v.ok) {
+    await g.refund();
+    return json({ class: "invalid-input", error: v.error }, 400);
+  }
 
   try {
     const { system, user } = buildReportPrompt(v.scenario, v.value.transcript, v.value.durationSeconds);
@@ -84,6 +91,7 @@ Deno.serve(async (req: Request) => {
     return json(parsed, 200);
   } catch (err) {
     console.error("closer-report error:", String(err).slice(0, 300));
+    await g.refund();
     const { cls, status, message } = classifyError(err);
     return json({ class: cls, error: message }, status);
   }

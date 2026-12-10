@@ -17,6 +17,7 @@ import { guard } from "../_shared/runtime.ts";
  *     (default 600). Returned with scheme "token" → ["token", <key>].
  * Which mode works for browser streaming must be verified at deploy time
  * (deploy plan, step D2). Upstream error text is logged, never returned.
+ * Any failure after the guard refunds the grant (g.refund()).
  */
 
 const DEEPGRAM_API_KEY = Deno.env.get("DEEPGRAM_API_KEY");
@@ -102,13 +103,17 @@ Deno.serve(async (req: Request) => {
 
   if (!DEEPGRAM_API_KEY) {
     console.error("deepgram-token: DEEPGRAM_API_KEY secret missing");
+    await g.refund();
     return jsonResponse({ class: "missing-secret", error: "Live transcription isn't configured." }, 500, g.cors);
   }
 
   try {
     const keyMode = MODE === "key";
     const minted = keyMode ? await mintKey() : await mintGrant();
-    if (!minted) return jsonResponse(UPSTREAM_FAILED, 502, g.cors);
+    if (!minted) {
+      await g.refund();
+      return jsonResponse(UPSTREAM_FAILED, 502, g.cors);
+    }
     return jsonResponse(
       { token: minted.token, scheme: keyMode ? "token" : "bearer", ttl_seconds: minted.ttl },
       200,
@@ -116,6 +121,7 @@ Deno.serve(async (req: Request) => {
     );
   } catch (err) {
     console.error("deepgram-token error:", String(err).slice(0, 300));
+    await g.refund();
     return jsonResponse(UPSTREAM_FAILED, 502, g.cors);
   }
 });
