@@ -25,3 +25,6 @@ dist-ssr
 
 # Test bundles written by scripts/testScriptMatcher.mjs
 scripts/.testMatcherBundle.cjs
+
+# Deployed edge function source pulled read-only from the live project (reference only)
+supabase/functions-deployed/
