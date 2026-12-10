@@ -18,6 +18,8 @@ Debug-only UI (sensor meters, telemetry rail): open any page with `?debug=1`, tu
 
 ## Rules
 
+- Never push to GitHub; the user pushes.
+- Never add Co-Authored-By or any Claude attribution to commits or PRs.
 - Scripts that call `drvjzdxycxgvaeskcbgc.supabase.co` or provider APIs (`bisectDeepgramAuth`, `debugDgMessages`, `e2eDeepgram*`, `testDeepgramProtocol`, `verifyDeepgramTransport`, `e2eCloserConversation`) hit the **live** project and can spend provider credit. Don't run them for routine checks.
 - Never deploy to or migrate the live Supabase project from experiments; use a separate project. Schema lives in `supabase/migrations/`.
 - supabase-js returns `{ error }` instead of throwing — always check it (see `reportFailure` in `src/lib/manualAnnotations.ts`).
