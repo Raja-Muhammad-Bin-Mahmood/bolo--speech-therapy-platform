@@ -27,6 +27,15 @@ export type Provider = "deepgram" | "speechmatics" | "gemini-live" | "closer-rep
 
 export const DEFAULT_DAILY_LIMIT = 30;
 
+/** Built-in per-provider limits. gemini-live mints a new single-use token on
+ *  every reconnect, so one Closer call can take several grants. */
+export const PROVIDER_DEFAULT_LIMITS: Readonly<Record<Provider, number>> = {
+  deepgram: DEFAULT_DAILY_LIMIT,
+  speechmatics: DEFAULT_DAILY_LIMIT,
+  "gemini-live": 60,
+  "closer-report": DEFAULT_DAILY_LIMIT,
+};
+
 /** Used when ALLOWED_ORIGINS is unset: local development only. Production
  *  must set ALLOWED_ORIGINS explicitly (see supabase/functions/.env.example). */
 export const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
@@ -84,6 +93,20 @@ export function parseDailyLimit(raw: string | undefined | null, fallback = DEFAU
   if (raw == null || raw.trim() === "") return fallback;
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 && n <= 10_000 ? n : fallback;
+}
+
+/** Env name of a provider's own override, e.g. PROVIDER_DAILY_LIMIT_GEMINI_LIVE. */
+export function providerLimitEnvName(provider: Provider): string {
+  return `PROVIDER_DAILY_LIMIT_${provider.toUpperCase().replace(/-/g, "_")}`;
+}
+
+/** Daily limit for one provider. First valid value wins:
+ *  PROVIDER_DAILY_LIMIT_<PROVIDER> → PROVIDER_DAILY_LIMIT → the built-in
+ *  default for that provider (30; gemini-live 60). */
+export function dailyLimitFor(provider: Provider, getEnv: (name: string) => string | undefined | null): number {
+  const builtIn = PROVIDER_DEFAULT_LIMITS[provider];
+  const global = parseDailyLimit(getEnv("PROVIDER_DAILY_LIMIT"), builtIn);
+  return parseDailyLimit(getEnv(providerLimitEnvName(provider)), global);
 }
 
 // ─── CORS ───────────────────────────────────────────────────────────────

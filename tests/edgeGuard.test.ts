@@ -9,6 +9,7 @@ import {
   DEFAULT_ALLOWED_ORIGINS,
   bearerToken,
   corsHeadersFor,
+  dailyLimitFor,
   guardRequest,
   parseAllowedOrigins,
   parseDailyLimit,
@@ -89,6 +90,27 @@ test("daily limit: positive integer or the default of 30", () => {
   assert.equal(parseDailyLimit(undefined), 30);
   assert.equal(parseDailyLimit("12"), 12);
   for (const bad of ["0", "-3", "1.5", "abc", "999999"]) assert.equal(parseDailyLimit(bad), 30);
+});
+
+test("per-provider limits: 30 by default, gemini-live 60; env overrides win, invalid values ignored", () => {
+  const none = () => undefined;
+  assert.equal(dailyLimitFor("deepgram", none), 30);
+  assert.equal(dailyLimitFor("speechmatics", none), 30);
+  assert.equal(dailyLimitFor("closer-report", none), 30);
+  assert.equal(dailyLimitFor("gemini-live", none), 60);
+
+  const env = (vars: Record<string, string>) => (k: string) => vars[k];
+  // Global override applies to every provider…
+  assert.equal(dailyLimitFor("gemini-live", env({ PROVIDER_DAILY_LIMIT: "10" })), 10);
+  assert.equal(dailyLimitFor("deepgram", env({ PROVIDER_DAILY_LIMIT: "10" })), 10);
+  // …and a provider's own override beats it.
+  const both = env({ PROVIDER_DAILY_LIMIT: "10", PROVIDER_DAILY_LIMIT_GEMINI_LIVE: "90", PROVIDER_DAILY_LIMIT_CLOSER_REPORT: "5" });
+  assert.equal(dailyLimitFor("gemini-live", both), 90);
+  assert.equal(dailyLimitFor("closer-report", both), 5);
+  assert.equal(dailyLimitFor("speechmatics", both), 10);
+  // Invalid values fall through to the next level.
+  assert.equal(dailyLimitFor("gemini-live", env({ PROVIDER_DAILY_LIMIT_GEMINI_LIVE: "abc" })), 60);
+  assert.equal(dailyLimitFor("gemini-live", env({ PROVIDER_DAILY_LIMIT: "0" })), 60);
 });
 
 test("CORS headers only for listed origins, echoing the origin (never *)", () => {

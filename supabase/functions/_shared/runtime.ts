@@ -4,9 +4,9 @@
  */
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
+  dailyLimitFor,
   guardRequest,
   parseAllowedOrigins,
-  parseDailyLimit,
   type GuardDeps,
   type GuardEnv,
   type GuardResult,
@@ -63,13 +63,12 @@ function makeDeps(): GuardDeps {
   };
 }
 
-/** Env per provider: PROVIDER_DAILY_LIMIT_<PROVIDER> overrides
- *  PROVIDER_DAILY_LIMIT (default 30). */
+/** Env per provider: PROVIDER_DAILY_LIMIT_<PROVIDER>, then
+ *  PROVIDER_DAILY_LIMIT, then the built-in default (30; gemini-live 60). */
 export function guardEnv(provider: Provider): GuardEnv {
-  const key = `PROVIDER_DAILY_LIMIT_${provider.toUpperCase().replace(/-/g, "_")}`;
   return {
     allowedOrigins: parseAllowedOrigins(Deno.env.get("ALLOWED_ORIGINS")),
-    dailyLimit: parseDailyLimit(Deno.env.get(key) ?? Deno.env.get("PROVIDER_DAILY_LIMIT")),
+    dailyLimit: dailyLimitFor(provider, (name) => Deno.env.get(name)),
   };
 }
 

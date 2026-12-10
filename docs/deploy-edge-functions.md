@@ -75,7 +75,7 @@ Set these under Project Settings → Edge Functions → Secrets:
 | name | value |
 |---|---|
 | `ALLOWED_ORIGINS` | `http://localhost:5173,<deployed Bolo URL(s)>` |
-| `PROVIDER_DAILY_LIMIT` | `30`. Optional per provider: `PROVIDER_DAILY_LIMIT_DEEPGRAM`, `_SPEECHMATICS`, `_GEMINI_LIVE`, `_CLOSER_REPORT`. |
+| `PROVIDER_DAILY_LIMIT` | Leave unset. The built-in defaults are 30 per day, and 60 for gemini-live (reconnects). If set, it overrides every provider. Per-provider overrides (`PROVIDER_DAILY_LIMIT_DEEPGRAM`, `_SPEECHMATICS`, `_GEMINI_LIVE`, `_CLOSER_REPORT`) win over it. |
 | `DEEPGRAM_TOKEN_MODE` | `grant` (default), or `key` for the old temp-key path |
 | `DEEPGRAM_KEY_SCOPES` / `DEEPGRAM_KEY_TTL_SECONDS` | only for `key` mode. Defaults are `member` / `600`. |
 
