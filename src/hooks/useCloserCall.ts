@@ -29,6 +29,7 @@ import {
   type SessionMarker,
   type UserAccount,
 } from "../lib/manualAnnotations";
+import { trackSessionSave } from "../lib/sessionSaveStatus";
 import { callProviderFunction } from "../lib/providerAccess";
 import {
   capTranscript,
@@ -382,7 +383,7 @@ export function useCloserCall() {
 
         const account = userRef.current;
         if (account) {
-          persistMarkers(account, finalMarkers);
+          const markersSaved = persistMarkers(account, finalMarkers);
           const automaticEvents: OfficialDisfluencyEvent[] = finalDisfluencies.map(
             (d) => ({
               id: d.tokenId ? `evt_${sessionId}_${d.tokenId}` : makeMarkerId(),
@@ -399,7 +400,12 @@ export function useCloserCall() {
               createdAt: new Date().toISOString(),
             })
           );
-          persistEvents(account, automaticEvents);
+          // Not awaited: the review screen shows the result (and reloads the
+          // session's events once they are saved). See sessionSaveStatus.ts.
+          void trackSessionSave(sessionId, [
+            { label: "markers", result: markersSaved },
+            { label: "detected moments", result: persistEvents(account, automaticEvents) },
+          ]);
         }
 
         try {

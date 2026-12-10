@@ -50,6 +50,7 @@ import {
   type UserAccount,
 } from "../lib/manualAnnotations";
 import EventReviewList from "../components/EventReviewList";
+import { useSessionSaveState } from "../lib/sessionSaveStatus";
 
 // ─── Stat Card ──────────────────────────────────────────────────────────
 
@@ -365,8 +366,12 @@ export default function Analysis() {
   // user's account; manual annotations append to this list and re-render
   // the transcript with the EXISTING disfluency styling.
   const [officialEvents, setOfficialEvents] = useState<OfficialDisfluencyEvent[]>([]);
+  // Result of the session page's save (in memory; null after a reload). The
+  // first load can run before those writes land, so load again once saved.
+  const saveState = useSessionSaveState(sessionId);
+  const saveStatus = saveState?.status ?? null;
   useEffect(() => {
-    if (!account || !sessionId) return;
+    if (!account || !sessionId || saveStatus === "saving") return;
     let alive = true;
     loadSessionEvents(account, sessionId)
       .then((evts) => {
@@ -376,7 +381,7 @@ export default function Analysis() {
     return () => {
       alive = false;
     };
-  }, [account, sessionId]);
+  }, [account, sessionId, saveStatus]);
 
   const handleAnnotated = useCallback(
     (created: OfficialDisfluencyEvent[]) => {
@@ -1392,6 +1397,18 @@ export default function Analysis() {
               </div>
             )}
           </motion.div>
+        )}
+
+        {/* ── Saving this session to the account failed (non-blocking) ─── */}
+        {saveState?.status === "failed" && (
+          <p
+            role="status"
+            className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-tile px-4 py-3 mb-8"
+          >
+            This session wasn't fully saved to your account ({saveState.error}).
+            You can still review it here, but it may be gone after a reload and
+            won't count toward your onsets or exercises.
+          </p>
         )}
 
         {/* ── What Bolo noticed: confirm / dismiss each suggestion ─────── */}

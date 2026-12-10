@@ -73,6 +73,7 @@ import {
   type SessionMarker,
   type UserAccount,
 } from "../lib/manualAnnotations";
+import { trackSessionSave } from "../lib/sessionSaveStatus";
 
 type Phase = "topic" | "recording" | "processing";
 
@@ -639,7 +640,7 @@ export default function RecordingSession() {
     );
     const account = userRef.current;
     if (account) {
-      persistMarkers(account, finalMarkers);
+      const markersSaved = persistMarkers(account, finalMarkers);
       // OFFICIAL DISFLUENCY EVENTS — source "automatic": the live-detected
       // disfluencies from the structured collection. Manual annotations
       // (source "manual") are added later on the analysis screen with the
@@ -660,7 +661,12 @@ export default function RecordingSession() {
           createdAt: new Date().toISOString(),
         })
       );
-      persistEvents(account, automaticEvents);
+      // Not awaited: the review screen shows the result (and reloads the
+      // session's events once they are saved). See sessionSaveStatus.ts.
+      void trackSessionSave(sessionId, [
+        { label: "markers", result: markersSaved },
+        { label: "detected moments", result: persistEvents(account, automaticEvents) },
+      ]);
     }
 
     try {
