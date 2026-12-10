@@ -9,11 +9,15 @@ import {
   BarChart3,
   Flame,
   Trophy,
+  Check,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import LiquidBackground from "../components/LiquidBackground";
 import Navbar from "../components/Navbar";
 import { useAuth } from "../context/AuthContext";
+import { glassClasses } from "../components/ui/GlassPanel";
+import { Pill } from "../components/ui/Pill";
+import { cx, focusRing } from "../components/ui/cx";
 
 interface PracticeMode {
   id: "closer" | "script" | "unprompted";
@@ -152,35 +156,49 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Mode Cards */}
-          <div className="grid md:grid-cols-3 gap-6 mb-8">
+          {/* Mode Cards — pick one, then start it below */}
+          <div className="grid md:grid-cols-3 gap-6 mb-8" role="group" aria-label="Practice modes">
             {modes.map((mode, i) => {
               const Icon = mode.icon;
               const isSelected = selectedMode === mode.id;
               return (
                 <motion.button
                   key={mode.id}
+                  type="button"
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.1 * i, duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
                   onClick={() => setSelectedMode(mode.id)}
-                  className={`text-left glass rounded-2xl p-6 transition-all duration-300 active:scale-[0.98] group cursor-pointer ${
-                    isSelected
-                      ? "ring-2 ring-neon-purple/50 neon-glow-sm"
-                      : "hover:translate-y-[-2px] hover:neon-glow-sm"
-                  }`}
+                  aria-pressed={isSelected}
+                  className={cx(
+                    glassClasses("regular", "card"),
+                    "relative h-full flex flex-col text-left p-6 group cursor-pointer",
+                    "transition-[transform,box-shadow] duration-[var(--motion-base)] ease-liquid active:scale-[0.98]",
+                    focusRing,
+                    isSelected ? "ring-2 ring-neon-purple/50 shadow-glow-sm" : "hover:-translate-y-0.5 hover:shadow-glow-sm"
+                  )}
                 >
-                  <div className={`w-12 h-12 rounded-xl bg-gradient-to-br ${mode.gradient} flex items-center justify-center mb-4`}>
-                    <Icon className="w-6 h-6 text-neon-purple" />
+                  <div className="flex items-start justify-between gap-3 mb-4">
+                    <div className={`w-12 h-12 rounded-tile bg-gradient-to-br ${mode.gradient} flex items-center justify-center`}>
+                      <Icon className="w-6 h-6 text-neon-purple" aria-hidden="true" />
+                    </div>
+                    {/* Selection is shown with an icon and a word, not only the ring colour. */}
+                    {isSelected && (
+                      <Pill tone="selected" icon={<Check className="w-3 h-3" aria-hidden="true" />}>
+                        Selected
+                      </Pill>
+                    )}
                   </div>
-                  <h3 className="font-heading text-lg font-semibold text-white mb-1">{mode.title}</h3>
-                  <p className="text-xs text-soft-gray/50 mb-3">~{mode.duration}</p>
+                  <h3 className="font-heading text-lg font-semibold text-white">{mode.title}</h3>
+                  <p className="text-xs text-soft-gray/50 mt-1 mb-3">~{mode.duration}</p>
                   <p className="text-sm text-soft-gray leading-relaxed mb-4">{mode.description}</p>
-                  <div className="flex flex-wrap gap-1.5">
+                  <ul className="mt-auto flex flex-wrap gap-1.5" aria-label={`${mode.title} features`}>
                     {mode.features.map((f) => (
-                      <span key={f} className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 text-soft-gray/60">{f}</span>
+                      <li key={f}>
+                        <Pill>{f}</Pill>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 </motion.button>
               );
             })}
