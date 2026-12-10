@@ -1,5 +1,6 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import { callProviderFunction } from "../lib/providerAccess";
+import * as rec from "../lib/debug/recorder";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -93,6 +94,7 @@ export function useSpeechmaticsWS() {
     configSentRef.current = false;
     isReadyRef.current = false;
     utteranceCountRef.current = 0;
+    rec.log("ws.speechmatics.connect");
 
     try {
       // 1. Fetch a short-lived JWT from the edge function. Hosted
@@ -112,8 +114,10 @@ export function useSpeechmaticsWS() {
         `${WS_URL}?jwt=${encodeURIComponent(jwt)}`
       );
       wsRef.current = ws;
+      rec.log("ws.speechmatics.create");
 
       ws.onopen = () => {
+        rec.log("ws.speechmatics.open");
         setState((prev) => ({ ...prev, status: "connected", error: null }));
         lastActivityRef.current = Date.now();
 
@@ -151,6 +155,7 @@ export function useSpeechmaticsWS() {
           },
         };
         ws.send(JSON.stringify(config));
+        rec.log("ws.speechmatics.send-config", { config });
         configSentRef.current = true;
         console.log("📡 StartRecognition config sent (audio may now flow)");
 
@@ -176,6 +181,7 @@ export function useSpeechmaticsWS() {
       };
 
       ws.onmessage = (event) => {
+        rec.providerMessage("speechmatics", event.data);
         try {
           const msg = JSON.parse(event.data as string);
           if (!msg || typeof msg !== "object") return;
@@ -274,6 +280,7 @@ export function useSpeechmaticsWS() {
       };
 
       ws.onerror = () => {
+        rec.log("ws.speechmatics.error");
         setState((prev) => ({
           ...prev,
           status: "error",
@@ -281,7 +288,8 @@ export function useSpeechmaticsWS() {
         }));
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev: CloseEvent) => {
+        rec.log("ws.speechmatics.close", { code: ev.code, reason: ev.reason, clean: ev.wasClean });
         if (watchdogRef.current) {
           clearInterval(watchdogRef.current);
           watchdogRef.current = null;
@@ -293,6 +301,7 @@ export function useSpeechmaticsWS() {
         wsRef.current = null;
       };
     } catch (err: any) {
+      rec.log("ws.speechmatics.connect-failed", { error: String(err?.message || err) });
       setState((prev) => ({
         ...prev,
         status: "error",
@@ -307,10 +316,12 @@ export function useSpeechmaticsWS() {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (!isReadyRef.current) return;
     ws.send(buffer.buffer);
+    rec.sent("speechmatics");
   }, []);
 
   // ── Disconnect (keeps transcripts so final scoring can read them) ──
   const disconnect = useCallback(() => {
+    rec.log("ws.speechmatics.disconnect");
     if (watchdogRef.current) {
       clearInterval(watchdogRef.current);
       watchdogRef.current = null;

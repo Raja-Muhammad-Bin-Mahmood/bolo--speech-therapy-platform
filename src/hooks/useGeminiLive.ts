@@ -7,6 +7,7 @@ import {
   ActivityHandling,
 } from "@google/genai";
 import { callProviderFunction } from "../lib/providerAccess";
+import * as rec from "../lib/debug/recorder";
 import { AudioQueue, float32ToInt16, int16ToBase64 } from "../lib/closerAudio";
 import { createVoiceActivity } from "../lib/voiceActivity";
 
@@ -207,6 +208,7 @@ export function useGeminiLive() {
 
   /** Flush the customer's playback queue immediately (barge-in). */
   const flushAudio = useCallback((source: "server" | "local") => {
+    rec.log("gemini.flush", { source });
     playingRef.current = false;
     queueRef.current?.flush();
     flushCountRef.current += 1;
@@ -222,6 +224,7 @@ export function useGeminiLive() {
    */
   const sendTurnComplete = useCallback(() => {
     try {
+      rec.log("gemini.send-turn-complete");
       (sessionRef.current as any)?.sendClientContent?.({ turnComplete: true });
     } catch {
       // Best-effort — the server VAD may have already ended the turn.
@@ -346,6 +349,7 @@ export function useGeminiLive() {
   /** Parse `serverContent` → transcript + PCM16 audio playback. */
   const handleServerMessage = useCallback(
     (msg: unknown) => {
+      rec.providerMessage("gemini", msg);
       const sc = (msg as { serverContent?: any })?.serverContent;
       if (!sc) return;
 
@@ -370,9 +374,11 @@ export function useGeminiLive() {
             // and the FIRST loud sub-chunk of every later user turn looks
             // like a barge-in (a spurious flush of silence).
             queueRef.current.setOnDrain(() => {
+              rec.log("gemini.playback-drained");
               playingRef.current = false;
             });
           }
+          if (!playingRef.current) rec.log("gemini.playback-start");
           playingRef.current = true;
           queueRef.current.enqueue(p.inlineData.data);
         }
@@ -500,17 +506,20 @@ export function useGeminiLive() {
           },
           callbacks: {
             onopen: () => {
+              rec.log("ws.gemini.open", { model: LIVE_MODEL });
               setLiveStatus("live");
               handlersRef.current?.onOpen();
             },
             onmessage: handleServerMessage,
             onerror: (e: any) => {
               const m = e?.error?.message || e?.message || "Live connection error";
+              rec.log("ws.gemini.error", { message: m });
               setError(m);
               setLiveStatus("error");
               handlersRef.current?.onError(m);
             },
-            onclose: () => {
+            onclose: (e: any) => {
+              rec.log("ws.gemini.close", { code: e?.code, reason: e?.reason });
               setLiveStatus("closed");
               handlersRef.current?.onClose();
             },
@@ -594,6 +603,7 @@ export function useGeminiLive() {
   const sendPcm = useCallback(
     (f32: Float32Array) => {
       if (statusRef.current !== "live") return;
+      rec.sent("gemini");
 
       for (let i = 0; i < f32.length; i += LIVE_AUDIO_CHUNK_SAMPLES) {
         const sub = f32.subarray(i, i + LIVE_AUDIO_CHUNK_SAMPLES);

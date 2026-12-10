@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import svgr from 'vite-plugin-svgr'
+import { recordingsPlugin } from './vite/recordingsPlugin'
 
 // Custom plugin to handle ?import&react syntax (alias to ?react)
 const svgImportPlugin = () => ({
@@ -19,6 +20,8 @@ const svgImportPlugin = () => ({
 export default defineConfig(() => ({
   plugins: [
     react(),
+    // Debug recordings (dev server only, loopback only): recordings/<id>/
+    recordingsPlugin(__dirname),
     tailwindcss(),
     svgImportPlugin(),
     svgr({

@@ -2,6 +2,7 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import type { StutterCandidate, TimelineFrame } from "../lib/stutterTypes";
 import { TimelineEngine } from "../lib/timelineEngine";
 import * as sessionClock from "../lib/sessionClock";
+import * as rec from "../lib/debug/recorder";
 import {
   resolveMicProfile,
   getMicConstraints,
@@ -101,6 +102,7 @@ export function useAudioCapture() {
       const micProfile = resolveMicProfile();
       const micConstraints = getMicConstraints(micProfile);
 
+      rec.log("mic.request", { profile: micProfile, constraints: micConstraints });
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: micConstraints,
       });
@@ -130,6 +132,7 @@ export function useAudioCapture() {
       const ctx = new AudioContext({ sampleRate: 16000 });
       ctxRef.current = ctx;
       sampleRateRef.current = ctx.sampleRate;
+      rec.log("mic.granted", { track: actual, contextRate: ctx.sampleRate });
       console.info(
         `[DG·AUDIO] AudioContext requested=16000 actual=${ctx.sampleRate} ` +
           `(contextState=${ctx.state})`
@@ -267,6 +270,9 @@ export function useAudioCapture() {
       sessionClock.pin();
     }
 
+    // Debug recorder: every captured sample, before any provider gating.
+    rec.pcm(msg.t, msg.buffer, sampleRateRef.current);
+
     // Tap raw PCM for the recovery ring buffer (before the ASR forward)
     if (onPcmRef.current) {
       onPcmRef.current({ t: msg.t, buffer: new Float32Array(msg.buffer) });
@@ -361,6 +367,7 @@ export function useAudioCapture() {
   // ── Stop ──────────────────────────────────────────────────────────
   const stop = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
+    rec.log("mic.stop");
 
     workletNodeRef.current?.disconnect();
     scriptRef.current?.disconnect();

@@ -47,6 +47,7 @@
  */
 import { useRef, useCallback, useEffect, useState } from "react";
 import { callProviderFunction } from "../lib/providerAccess";
+import * as rec from "../lib/debug/recorder";
 import {
   onPin,
   shiftValue,
@@ -348,6 +349,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
     seenFinalRef.current = new Set();
     detectorRef.current?.reset();
     speakingRef.current = false;
+    rec.log("ws.deepgram.connect");
     setState({
       status: "connecting",
       error: null,
@@ -387,6 +389,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
         token,
       ]);
       wsRef.current = ws;
+      rec.log("ws.deepgram.create", { query: dgQuery });
 
       // ── RUNTIME CONFIG TRACE (spec §4) — sanitized, token NEVER logged.
       console.info(
@@ -398,6 +401,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       );
 
       ws.onopen = () => {
+        rec.log("ws.deepgram.open");
         readyRef.current = true; // audio may flow immediately (no handshake)
         setState((prev) => ({ ...prev, status: "connected", error: null }));
         // ── AUTH PROOF (acceptance §2) ────────────────────────────────
@@ -432,6 +436,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       };
 
       ws.onmessage = (event) => {
+        rec.providerMessage("deepgram", event.data);
         try {
           const msg = JSON.parse(event.data as string);
           if (!msg || typeof msg !== "object") return;
@@ -645,6 +650,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       };
 
       ws.onerror = () => {
+        rec.log("ws.deepgram.error");
         setState((prev) => ({
           ...prev,
           status: "error",
@@ -653,6 +659,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       };
 
       ws.onclose = (ev: CloseEvent) => {
+        rec.log("ws.deepgram.close", { code: ev.code, reason: ev.reason, clean: ev.wasClean });
         // Spec §3: log the close reason — distinguishes clean session end
         // (1000) from a rejected handshake (1006 = no close frame, typically
         // an HTTP-level auth/param rejection) and server-side closes.
@@ -673,6 +680,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
         wsRef.current = null;
       };
     } catch (err: any) {
+      rec.log("ws.deepgram.connect-failed", { error: String(err?.message || err) });
       setState((prev) => ({
         ...prev,
         status: "error",
@@ -695,6 +703,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
     if (streamStartMsRef.current == null) {
       const now = sessionClockNow();
       streamStartMsRef.current = now != null ? now * 1000 : 0;
+      rec.log("deepgram.stream-origin", { sessionMs: streamStartMsRef.current });
       // ── TRANSPORT FORMAT TRACE (spec §1 + §8) — ONE line per session:
       // what is actually being transmitted (format, rate, channels, and a
       // sanity amplitude of the first chunk so a dead/zeroed mic is visible).
@@ -710,10 +719,12 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       );
     }
     ws.send(toPcm16(buffer));
+    rec.sent("deepgram");
   }, []);
 
   // ── Disconnect ─────────────────────────────────────────────────────
   const disconnect = useCallback(() => {
+    rec.log("ws.deepgram.disconnect");
     if (watchdogRef.current) {
       clearInterval(watchdogRef.current);
       watchdogRef.current = null;

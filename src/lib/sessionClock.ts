@@ -43,6 +43,7 @@
  *     workletTime = sessionTime + workletT0
  */
 import { diag } from "./diagnosticLog";
+import * as rec from "./debug/recorder";
 
 type ClockPhase = "idle" | "provisional" | "pinned";
 
@@ -101,6 +102,7 @@ export function anchor(workletT: number): void {
  *  pins session t=0 — the worklet moment of the first PCM after ready. */
 export function requestPin(): void {
   if (phase !== "provisional") return;
+  if (!pinPending) rec.log("clock.request-pin");
   pinPending = true;
 }
 
@@ -117,6 +119,7 @@ export function pin(): void {
   shift = provisionalWall0 != null ? (performance.now() - provisionalWall0) / 1000 : 0;
   phase = "pinned";
   pinPending = false;
+  rec.log("clock.pin", { workletT0, shift });
   diag("clock", {
     stage: "pinned",
     workletT0: +workletT0.toFixed(3),

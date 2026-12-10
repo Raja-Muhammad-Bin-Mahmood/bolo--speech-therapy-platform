@@ -13,6 +13,7 @@
  * page keeps working without them.
  */
 import { SUPABASE_URL, db } from "./supabase";
+import { replayFakesProviders } from "./debug/replay";
 
 export type ProviderFunction = "deepgram-token" | "speechmatics-token" | "gemini-live-token" | "closer-report";
 export type ProviderFeature = "transcription" | "conversation" | "report";
@@ -82,6 +83,11 @@ export async function callProviderFunction<T = any>(
   body?: unknown,
   describe?: (status: number, body: any) => string | null
 ): Promise<T> {
+  // Dev replay of a saved recording: the provider sockets are fakes, so
+  // answer the token call locally — no request, no account, no credit.
+  if (replayFakesProviders() && fn !== "closer-report") {
+    return { token: "replay", scheme: "token" } as T;
+  }
   const token = await userAccessToken();
   if (!token) throw new ProviderAccessError("sign-in", SIGN_IN_MESSAGES[feature]);
 

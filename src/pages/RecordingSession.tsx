@@ -36,6 +36,7 @@ import PaceMeter from "../components/PaceMeter";
 import RecordButton from "../components/RecordButton";
 import SensorSidebar from "../components/SensorSidebar";
 import TelemetryPanel from "../components/TelemetryPanel";
+import ReplayBar from "../components/debug/ReplayBar";
 import { isDebugUI } from "../lib/debugFlags";
 import { useAudioCapture } from "../hooks/useAudioCapture";
 import { useAnalyserSensor } from "../hooks/useAnalyserSensor";
@@ -74,6 +75,8 @@ import {
   type UserAccount,
 } from "../lib/manualAnnotations";
 import { trackSessionSave } from "../lib/sessionSaveStatus";
+import * as rec from "../lib/debug/recorder";
+import { useRecPipelineTaps } from "../lib/debug/useRecorderTaps";
 
 type Phase = "topic" | "recording" | "processing";
 
@@ -325,6 +328,17 @@ export default function RecordingSession() {
     rawWordTags
   );
 
+  // Debug recorder (dev + ?debug=1 only): every live list, diffed.
+  useRecPipelineTaps({
+    acoustic: acoustic.events,
+    sensor: sensor.events,
+    merged: allAcoustic,
+    tokens: reconciler.tokens,
+    wordTags: rawWordTags,
+    pauses: analysis.pauseEvents,
+    recovered: recovery.annotations,
+  });
+
   // ── Insert marker at the current session time (SPACE / MARKER button) ──
   const insertMarker = useCallback(() => {
     if (!isRecording || finishLockRef.current) return;
@@ -478,6 +492,7 @@ export default function RecordingSession() {
       pace.reset();
       setPhase("recording");
       setIsRecording(true);
+      rec.begin("free", sessionIdRef.current, { topic });
       audio.start();
       ws.connect();
       dg.connect();
@@ -494,6 +509,7 @@ export default function RecordingSession() {
   const finishSession = useCallback(() => {
     if (finishLockRef.current) return;
     finishLockRef.current = true;
+    rec.snapshotDom("live-at-stop");
     setIsRecording(false);
 
     // Capture final data BEFORE the pipeline resets (acoustic events live in
@@ -680,8 +696,7 @@ export default function RecordingSession() {
     setPhase("processing");
 
     setTimeout(() => {
-      navigate("/analysis", {
-        state: {
+      const reviewState = {
           topic: selectedTopic,
           scorable: finalScore.scorable,
           clarityScore: Math.max(0, Math.round(100 - finalScore.clarityPenalty)),
@@ -728,8 +743,10 @@ export default function RecordingSession() {
           // where the user reviews them and annotates the transcript.
           sessionId,
           markers: finalMarkers,
-        },
-      });
+      };
+      rec.review(reviewState);
+      void rec.end("stop");
+      navigate("/analysis", { state: reviewState });
     }, 900);
   }, [ws, acoustic, sensor, pace, selectedTopic, navigate, saveSessionData, recovery.annotations, mergedFinalChunks, disfluencyCollector]);
 
@@ -761,6 +778,10 @@ export default function RecordingSession() {
   return (
     <div className="min-h-screen relative overflow-hidden bg-deep-space">
       <Navbar />
+      <ReplayBar
+        onStart={(r) => handleTopicSelect(String(r.info.topic ?? "Replay"))}
+        onStop={handleStopRecording}
+      />
 
       {/* ─── Ambient Background ─────────────────────────── */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden">
@@ -1021,6 +1042,7 @@ export default function RecordingSession() {
                     lexical-veto hiding — raw word tags, ALL acoustic feed
                     events, ALL recovery annotations pass straight through.
                     The Detection Feed below is unchanged. */}
+                <div data-rec-transcript="free">
                 <TranscriptionChunks
                   transcripts={ws.transcripts}
                   wordTags={rawWordTags}
@@ -1032,6 +1054,7 @@ export default function RecordingSession() {
                   pending={recovery.pending}
                   markers={markers}
                 />
+                </div>
               </div>
 
               {/* ── Live detection feed ───────────────────── */}

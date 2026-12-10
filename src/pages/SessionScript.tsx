@@ -41,6 +41,7 @@ import Navbar from "../components/Navbar";
 import RecordButton from "../components/RecordButton";
 import SessionTimer from "../components/SessionTimer";
 import ScriptPager from "../components/ScriptPager";
+import ReplayBar from "../components/debug/ReplayBar";
 import PaceMeter from "../components/PaceMeter";
 import { SLP_PASSAGES, getRandomPassage, type SLPPassage } from "../data/slpPassages";
 import { useAudioCapture } from "../hooks/useAudioCapture";
@@ -74,6 +75,8 @@ import {
   type UserAccount,
 } from "../lib/manualAnnotations";
 import { trackSessionSave } from "../lib/sessionSaveStatus";
+import * as rec from "../lib/debug/recorder";
+import { useRecPipelineTaps, useRecTap } from "../lib/debug/useRecorderTaps";
 import { diagBanner } from "../lib/diagnosticLog";
 
 type Phase = "ready" | "recording" | "processing";
@@ -187,6 +190,20 @@ export default function SessionScript() {
   // Same structured session-disfluency collector (full word + firstLetter /
   // full filler word + type + timestamp + sentence).
   const disfluencyCollector = useSessionDisfluencies(reconciler.tokens, analysis.wordTags);
+
+  // Debug recorder (dev + ?debug=1 only): every live list, diffed, plus the
+  // script matcher's per-word state and the annotations it hands the pager.
+  useRecPipelineTaps({
+    acoustic: acoustic.events,
+    sensor: sensor.events,
+    merged: allAcoustic,
+    tokens: reconciler.tokens,
+    wordTags: analysis.wordTags,
+    pauses: analysis.pauseEvents,
+    recovered: recovery.annotations,
+  });
+  useRecTap("script.details", matcher.metrics.tokenDetails, (_d, i) => String(i));
+  useRecTap("script.annotations", scriptAnnotations, (_a, i) => String(i));
 
   // Same shared pace engine.
   const pace = usePaceEngine();
@@ -324,6 +341,7 @@ export default function SessionScript() {
     matcher.reset();
     setIsRecording(true);
     setPhase("recording");
+    rec.begin("script", sessionIdRef.current, { passageId: passage.id, passageTitle: passage.title, passageText: passage.text });
     audio.start();
     ws.connect();
     dg.connect();
@@ -338,6 +356,7 @@ export default function SessionScript() {
   const finishSession = useCallback(() => {
     if (finishLockRef.current) return;
     finishLockRef.current = true;
+    rec.snapshotDom("live-at-stop");
     setIsRecording(false);
 
     // Capture final data BEFORE the pipeline resets.
@@ -439,6 +458,8 @@ export default function SessionScript() {
     }
 
     setPhase("processing");
+    rec.review(payload);
+    void rec.end("stop");
     setTimeout(() => {
       navigate("/analysis", { state: payload });
     }, 900);
@@ -470,6 +491,15 @@ export default function SessionScript() {
     }
   };
 
+  // Dev replay: select the recorded passage, then start once it has rendered.
+  const handleStartRef = useRef(handleStart);
+  handleStartRef.current = handleStart;
+  const startReplay = useCallback((info: { info: Record<string, any> }) => {
+    const found = SLP_PASSAGES.find((p) => p.id === info.info.passageId);
+    if (found) setPassage(found);
+    window.setTimeout(() => handleStartRef.current(), 100);
+  }, []);
+
   // ── Render ──────────────────────────────────────────────────────────
   const allTargets = passage.targets.map((t) => t.grapheme);
   const scoreablePauses = analysis.pauseEvents.filter((p) => p.shouldColor).length;
@@ -479,6 +509,7 @@ export default function SessionScript() {
       <LiquidBackground />
       <div className="relative z-10">
         <Navbar />
+        <ReplayBar onStart={startReplay} onStop={handleStop} />
 
         <main className="pt-24 pb-16 px-4 max-w-4xl mx-auto">
           {/* Back */}
@@ -589,6 +620,7 @@ export default function SessionScript() {
           <div className="grid md:grid-cols-2 gap-4">
             {/* Left panel: pager + metrics */}
             <div className="flex flex-col gap-4">
+              <div data-rec-transcript="script">
               <ScriptPager
                 text={passage.text}
                 isActive={isRecording}
@@ -597,6 +629,7 @@ export default function SessionScript() {
                 targets={allTargets}
                 resetKey={passage.id}
               />
+              </div>
 
               {/* Live metrics strip (same numbers as Free Speech analysis) */}
               <AnimatePresence>

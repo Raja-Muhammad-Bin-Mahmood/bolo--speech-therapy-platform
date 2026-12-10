@@ -31,3 +31,6 @@ supabase/functions-deployed/
 
 # Design screenshots + colour inventories (scripts/designSnapshots.mjs)
 design-snapshots/
+
+# Debug voice recordings (lib/debug/recorder.ts): stay on this laptop, never committed
+recordings/

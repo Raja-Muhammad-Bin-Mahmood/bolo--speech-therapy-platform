@@ -25,6 +25,7 @@
   "include": [
     "src",
     "vite.config.ts",
+    "vite",
     "supabase/functions/_shared/guard.ts",
     "supabase/functions/_shared/closerReport.ts",
     "supabase/functions/_shared/closerCatalog.ts"

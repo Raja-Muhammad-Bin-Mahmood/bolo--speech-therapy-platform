@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAudioCapture } from "./useAudioCapture";
+import * as rec from "../lib/debug/recorder";
+import { useRecPipelineTaps, useRecTap } from "../lib/debug/useRecorderTaps";
 import { useSpeechmaticsWS } from "./useSpeechmaticsWS";
 import { useAcousticAnalysis } from "./useAcousticAnalysis";
 import { useAnalyserSensor } from "./useAnalyserSensor";
@@ -123,6 +125,15 @@ export function useCloserCall() {
   const disfluencyCollector = useSessionDisfluencies(reconciler.tokens, analysis.wordTags);
   const pace = usePaceEngine();
 
+  // Debug recorder (dev + ?debug=1 only).
+  useRecPipelineTaps({
+    acoustic: acoustic.events,
+    sensor: sensor.events,
+    tokens: reconciler.tokens,
+    wordTags: analysis.wordTags,
+    pauses: analysis.pauseEvents,
+  });
+
   // ── Live call state ────────────────────────────────────────────────────
   const [phase, setPhase] = useState<CallPhase>("idle");
   const [liveState, setLiveState] = useState<LiveCallState>("idle");
@@ -140,6 +151,7 @@ export function useCloserCall() {
   const [report, setReport] = useState<SalesReport | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  useRecTap("closer.transcript", transcript, (_l, i) => String(i));
 
   // ── Refs (escape hatch for callbacks/timers) ──────────────────────────
   const phaseRef = useRef<CallPhase>("idle");
@@ -359,6 +371,8 @@ export function useCloserCall() {
           paceReport,
         });
         speechPayloadRef.current = payload;
+        rec.review({ speech: payload, transcript: transcriptRef.current });
+        void rec.end("call-end");
 
         diagBanner("CLOSER SESSION END — hidden speech analysis", {
           product: ctx.product,
@@ -457,6 +471,7 @@ export function useCloserCall() {
     if (!ctx || endedRef.current) return;
     setPhaseBoth("connecting");
     setLiveStateBoth("connecting");
+    rec.begin("closer", sessionIdRef.current, { ...ctx });
 
     // One mic stream feeds ALL lanes: Speechmatics (user transcript),
     // Deepgram (hidden disfluency detection) and Gemini Live (customer
