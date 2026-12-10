@@ -1,4 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 const supabaseUrl = "https://drvjzdxycxgvaeskcbgc.supabase.co";
 const supabaseAnonKey =
@@ -6,3 +6,16 @@ const supabaseAnonKey =
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 export const SUPABASE_URL = supabaseUrl;
+
+// Persistence code reads the client through db() so unit tests can swap in
+// a fake (setSupabaseClientForTests) and stay network-free.
+let clientOverride: SupabaseClient | null = null;
+
+export function db(): SupabaseClient {
+  return clientOverride ?? supabase;
+}
+
+/** Tests only: replace the client used by db(); pass null to restore. */
+export function setSupabaseClientForTests(client: unknown): void {
+  clientOverride = (client as SupabaseClient | null) ?? null;
+}

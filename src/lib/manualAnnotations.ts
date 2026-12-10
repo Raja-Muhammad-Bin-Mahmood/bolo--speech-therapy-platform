@@ -25,7 +25,7 @@
  * onset letters (s, s, r → counts) while every individual event record stays
  * available via loadUserEvents() — nothing is reduced to unique letters yet.
  */
-import { supabase } from "./supabase";
+import { db } from "./supabase";
 import { firstLetterOfWord } from "./transcriptTokens";
 
 // ─── Types ──────────────────────────────────────────────────────────────
@@ -264,6 +264,11 @@ function isMissingReviewColumn(err: unknown): boolean {
   return /review_status/i.test(describeError(err));
 }
 
+/** Shown when a write returned no error but changed no row: under RLS a
+ *  missing UPDATE policy (or a missing row) looks exactly like success. */
+export const NOT_SAVED_MESSAGE =
+  "the database didn't save this review; it may need the review_status migration or an UPDATE policy";
+
 function reportFailure(what: string, err: unknown): PersistResult {
   const error = describeError(err);
   console.warn(`[BOLO·persist] ${what} failed — ${error}`);
@@ -281,10 +286,20 @@ export async function persistMarkers(
   if (markers.length === 0) return { ok: true };
   if (!user.isLocal) {
     try {
-      const { error } = await supabase
+      const { data, error } = await db()
         .from(MARKER_TABLE)
-        .upsert(markers.map((m) => toMarkerRow(m, user.id)), { onConflict: "id" });
+        .upsert(markers.map((m) => toMarkerRow(m, user.id)), { onConflict: "id" })
+        .select("id");
       if (error) return reportFailure("save markers", error);
+      // A plain upsert returns every row it wrote; fewer means some were
+      // silently dropped (RLS), so say so instead of reporting success.
+      const saved = data?.length ?? 0;
+      if (saved < markers.length) {
+        return reportFailure(
+          "save markers",
+          `the database saved ${saved} of ${markers.length} markers; it may need an UPDATE policy on ${MARKER_TABLE}`
+        );
+      }
       return { ok: true };
     } catch (err) {
       return reportFailure("save markers", err);
@@ -303,7 +318,7 @@ export async function loadSessionMarkers(
 ): Promise<SessionMarker[]> {
   if (!user.isLocal) {
     try {
-      const { data, error } = await supabase
+      const { data, error } = await db()
         .from(MARKER_TABLE)
         .select("*")
         .eq("user_id", user.id)
@@ -333,12 +348,14 @@ export async function persistEvents(
     try {
       const rows = events.map((e) => toEventRow(e, user.id));
       const opts = { onConflict: "session_id,token_id,source", ignoreDuplicates: true };
-      let { error } = await supabase.from(EVENT_TABLE).upsert(rows, opts);
+      // ignoreDuplicates = ON CONFLICT DO NOTHING: returning 0 rows is normal
+      // here (the events are already saved), so no 0-row check on this path.
+      let { error } = await db().from(EVENT_TABLE).upsert(rows, opts);
       if (error && isMissingReviewColumn(error)) {
         // Older schema: keep saving the events, just without the status.
         console.warn("[BOLO·persist] review_status column missing — apply supabase/migrations/20261210_review_status.sql");
         const legacy = rows.map(({ review_status: _omit, ...rest }) => rest);
-        ({ error } = await supabase.from(EVENT_TABLE).upsert(legacy, opts));
+        ({ error } = await db().from(EVENT_TABLE).upsert(legacy, opts));
       }
       if (error) return reportFailure("save events", error);
       return { ok: true };
@@ -366,13 +383,14 @@ export async function setEventReviewStatus(
   const updated: OfficialDisfluencyEvent = { ...event, reviewStatus: status };
   if (!user.isLocal) {
     try {
-      const { error } = await supabase
+      const { data, error } = await db()
         .from(EVENT_TABLE)
         .update({ review_status: status })
         .eq("user_id", user.id)
         .eq("session_id", event.sessionId)
         .eq("token_id", event.tokenId)
-        .eq("source", event.source);
+        .eq("source", event.source)
+        .select("id");
       if (error) {
         if (isMissingReviewColumn(error)) {
           return reportFailure(
@@ -382,6 +400,9 @@ export async function setEventReviewStatus(
         }
         return reportFailure("save review", error);
       }
+      // Under RLS an UPDATE with no matching policy (or no matching row)
+      // returns no error and changes nothing. Treat 0 rows as a failure.
+      if (!data || data.length === 0) return reportFailure("save review", NOT_SAVED_MESSAGE);
       return { ok: true, event: updated };
     } catch (err) {
       return reportFailure("save review", err);
@@ -406,7 +427,7 @@ export async function loadSessionEvents(
 ): Promise<OfficialDisfluencyEvent[]> {
   if (!user.isLocal) {
     try {
-      const { data, error } = await supabase
+      const { data, error } = await db()
         .from(EVENT_TABLE)
         .select("*")
         .eq("user_id", user.id)
@@ -428,7 +449,7 @@ export async function loadUserEvents(
 ): Promise<OfficialDisfluencyEvent[]> {
   if (!user.isLocal) {
     try {
-      const { data, error } = await supabase
+      const { data, error } = await db()
         .from(EVENT_TABLE)
         .select("*")
         .eq("user_id", user.id)

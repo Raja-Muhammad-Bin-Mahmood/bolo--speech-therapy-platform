@@ -16,7 +16,7 @@
  *   • the session that led here (pace + pauses) → pace / hesitation signals
  * Nothing here modifies detection, transcription or analysis.
  */
-import { supabase } from "./supabase";
+import { db } from "./supabase";
 import {
   loadUserEvents,
   reviewStatusOf,
@@ -104,7 +104,7 @@ export async function loadTrainingHistory(
 ): Promise<CompletedExercise[]> {
   if (!user.isLocal) {
     try {
-      const { data, error } = await supabase
+      const { data, error } = await db()
         .from(TABLE)
         .select("*")
         .eq("user_id", user.id)
@@ -127,12 +127,19 @@ export async function saveTrainingCompletion(
 ): Promise<PersistResult> {
   if (!user.isLocal) {
     try {
-      const { error } = await supabase.from(TABLE).upsert(toRow(c, user.id), {
-        onConflict: "id",
-      });
+      const { data, error } = await db()
+        .from(TABLE)
+        .upsert(toRow(c, user.id), { onConflict: "id" })
+        .select("id");
       if (error) {
         console.warn(`[BOLO·persist] save training failed — ${error.message}`);
         return { ok: false, error: error.message };
+      }
+      // An upsert returns the row it wrote; none means RLS dropped it silently.
+      if (!data || data.length === 0) {
+        const msg = `the database didn't save this exercise; it may need an UPDATE policy on ${TABLE}`;
+        console.warn(`[BOLO·persist] save training failed — ${msg}`);
+        return { ok: false, error: msg };
       }
       return { ok: true };
     } catch (err: any) {
