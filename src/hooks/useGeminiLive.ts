@@ -6,7 +6,7 @@ import {
   EndSensitivity,
   ActivityHandling,
 } from "@google/genai";
-import { supabase, SUPABASE_URL } from "../lib/supabase";
+import { callProviderFunction } from "../lib/providerAccess";
 import { AudioQueue, float32ToInt16, int16ToBase64 } from "../lib/closerAudio";
 import { createVoiceActivity } from "../lib/voiceActivity";
 
@@ -443,31 +443,15 @@ export function useGeminiLive() {
       setLiveStatus("connecting");
       try {
         // 1. Mint a short-lived ephemeral token (key stays in the Edge Function).
-        const session = (await supabase.auth.getSession()).data.session;
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-        };
-        if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
-
-        const res = await fetch(`${SUPABASE_URL}/functions/v1/gemini-live-token`, {
-          method: "POST",
-          headers,
-        });
-        if (!res.ok) {
-          // The Edge Function returns { class, error } — map it to a clear,
-          // safe message instead of leaking raw internals.
-          let cls: string | undefined;
-          let raw = `Live token request failed (${res.status})`;
-          try {
-            const body = await res.json();
-            cls = body?.class;
-            if (body?.error) raw = body.error;
-          } catch {
-            // Non-JSON error body — keep the generic message.
-          }
-          throw new Error(liveErrorMessage(cls, raw));
-        }
-        const { token } = await res.json();
+        //    Signed-in users only: guests see "Sign in to use live
+        //    conversation practice"; 401 / 429 / network get clear messages;
+        //    other { class, error } bodies map through liveErrorMessage().
+        const { token } = await callProviderFunction<{ token?: string }>(
+          "gemini-live-token",
+          "conversation",
+          undefined,
+          (status, body) => liveErrorMessage(body?.class, body?.error ?? `Live token request failed (${status})`)
+        );
         if (!token) throw new Error("No live token returned by server");
 
         // 2. Connect with the ephemeral token, carrying the full customer

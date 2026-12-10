@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { supabase, SUPABASE_URL } from "../lib/supabase";
+import { callProviderFunction } from "../lib/providerAccess";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -101,30 +101,8 @@ function createSegment(
 async function fetchSpeechmaticsToken(): Promise<string> {
   console.log("Fetching Speechmatics temp JWT from edge function...");
 
-  // Local/demo mode has no Supabase session, so omit the Authorization
-  // header entirely instead of sending "Bearer undefined" — the edge
-  // function is intentionally open to unauthenticated callers.
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (session?.access_token) {
-    headers.Authorization = `Bearer ${session.access_token}`;
-  }
-
-  const res = await fetch(`${SUPABASE_URL}/functions/v1/speechmatics-token`, {
-    method: "POST",
-    headers,
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Token fetch failed: ${res.status} ${errText}`);
-  }
-
-  const data = await res.json();
+  // Signed-in users only; see src/lib/providerAccess.ts.
+  const data = await callProviderFunction<{ token?: string }>("speechmatics-token", "transcription");
   const token = data?.token;
   console.log("Fetched temporary JWT:", token ? "SUCCESS" : "FAILED");
   if (!token) throw new Error("No token in edge function response");

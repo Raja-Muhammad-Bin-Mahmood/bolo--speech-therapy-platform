@@ -46,7 +46,7 @@
  *     — the ONLY header browsers may set during a WebSocket handshake.
  */
 import { useRef, useCallback, useEffect, useState } from "react";
-import { supabase, SUPABASE_URL } from "../lib/supabase";
+import { callProviderFunction } from "../lib/providerAccess";
 import {
   onPin,
   shiftValue,
@@ -357,25 +357,15 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
     });
 
     try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const accessToken = session?.access_token;
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-
-      const res = await fetch(
-        `${SUPABASE_URL}/functions/v1/deepgram-token`,
-        { method: "POST", headers }
+      // Signed-in users only; guests get a sign-in message (no request).
+      // The function returns which WebSocket auth scheme the token is for:
+      // "bearer" (an /auth/grant JWT) or "token" (a temporary API key).
+      const { token, scheme } = await callProviderFunction<{ token?: string; scheme?: string }>(
+        "deepgram-token",
+        "transcription"
       );
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Deepgram token fetch failed: ${res.status} ${errText}`);
-      }
-      const { token } = await res.json();
-      if (!token) throw new Error("No Deepgram temp key in response");
+      if (!token) throw new Error("No Deepgram token in response");
+      const wsScheme = scheme === "bearer" ? "bearer" : "token";
 
       // ── REAL sample rate (spec §1) — the declared rate MUST match the
       // actual PCM. Derived from the live AudioContext; fallback 16000.
@@ -393,7 +383,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       // allowed to set during the handshake. The temp key NEVER appears in
       // the URL, logs, or UI.
       const ws = new WebSocket(`${DG_WS_URL}?${dgQuery}`, [
-        "token",
+        wsScheme,
         token,
       ]);
       wsRef.current = ws;
@@ -403,7 +393,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
         `[DG·CFG] model=nova-2 language=en-US smart_format=true filler_words=true ` +
           `interim_results=true punctuate=true vad_events=true no_delay=true ` +
           `utterance_end_ms=1200 encoding=linear16 sample_rate=${actualSampleRate} ` +
-          `channels=1 | auth=Sec-WebSocket-Protocol subprotocol "token" ` +
+          `channels=1 | auth=Sec-WebSocket-Protocol subprotocol "${wsScheme}" ` +
           `(temp key redacted, len=${String(token).length})`
       );
 

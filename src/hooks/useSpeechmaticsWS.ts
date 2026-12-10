@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from "react";
-import { supabase, SUPABASE_URL } from "../lib/supabase";
+import { callProviderFunction } from "../lib/providerAccess";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -95,34 +95,14 @@ export function useSpeechmaticsWS() {
     utteranceCountRef.current = 0;
 
     try {
-      // 1. Fetch JWT from Edge Function.
-      //    Local/demo mode has no Supabase session, so omit the Authorization
-      //    header entirely instead of sending "Bearer undefined" — the edge
-      //    function is intentionally open to unauthenticated callers.
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const accessToken = session?.access_token;
-
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-
-      const res = await fetch(
-        `${SUPABASE_URL}/functions/v1/speechmatics-token`,
-        {
-          method: "POST",
-          headers,
-        }
+      // 1. Fetch a short-lived JWT from the edge function. Hosted
+      //    transcription needs a signed-in account: guests and local demo
+      //    accounts get "Sign in to use live transcription" (no request),
+      //    and 401 / 429 / network errors become clear messages.
+      const { token: jwt } = await callProviderFunction<{ token?: string }>(
+        "speechmatics-token",
+        "transcription"
       );
-
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Token fetch failed: ${res.status} ${errText}`);
-      }
-
-      const { token: jwt } = await res.json();
       console.log("Fetched temporary JWT:", jwt ? "SUCCESS" : "FAILED");
       if (!jwt) throw new Error("No JWT in response");
 
