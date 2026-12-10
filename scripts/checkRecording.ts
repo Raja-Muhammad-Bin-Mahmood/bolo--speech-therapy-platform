@@ -1,0 +1,94 @@
+/**
+ * BOLO — check a debug recording (and its replays) against ground truth.
+ *
+ *   npm run check:rec -- [<id>|latest] [--script T1..T10] [--run <replayRun>]
+ *
+ * Prints the timing facts (what each provider heard, clock offsets), then:
+ *   --script  pre-fills recordings/<id>/labels.json from the test script
+ *             (only if there are no labels yet, or they were pre-filled
+ *             before) and gives a one-line verdict against its Expect line.
+ *   labels    if labels.json exists, scores the app's moments against it.
+ * --run evaluates the app output of a replay run instead of the live one.
+ * Offline: reads files only.
+ */
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseLines, providerWords, recTiming, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
+import { appMoments, countBy, evaluateLabels, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
+import { testScript } from "../src/lib/debug/testScripts";
+
+const root = process.cwd();
+const recRoot = join(root, "recordings");
+const args = process.argv.slice(2);
+const flag = (name: string) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+let id = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--")) ?? "latest";
+if (id === "latest") {
+  const ids = readdirSync(recRoot).filter((d) => existsSync(join(recRoot, d, "audio.wav")) && !d.startsWith("synthetic"));
+  id = ids.sort().at(-1)!;
+}
+const dir = join(recRoot, id);
+const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")) as RecMeta;
+const lines = parseLines(readFileSync(join(dir, "events.jsonl"), "utf8"));
+const timing = recTiming(meta, lines);
+const pw = providerWords(meta, lines, timing);
+
+const run = flag("--run");
+const appLines = run ? parseLines(readFileSync(join(dir, "replays", run, "events.jsonl"), "utf8")) : lines;
+const appMeta = run ? (JSON.parse(readFileSync(join(dir, "replays", run, "meta.json"), "utf8")) as RecMeta) : meta;
+const appTiming = run ? recTiming(appMeta, appLines) : timing;
+const moments = appMoments(appLines, appTiming);
+
+const f = (x: number | null | undefined, d = 2) => (x == null ? "—" : x.toFixed(d));
+console.log(`Recording ${id} (${meta.mode}, ${f(meta.durationSec, 1)} s)${run ? ` · app output from replay ${run}` : ""}`);
+const sm0 = timing.providerT0.speechmatics;
+const dg0 = timing.providerT0.deepgram;
+console.log(
+  `  provider audio starts: Speechmatics ${f(sm0)} s, Deepgram ${f(dg0)} s (audio before that was never sent) · app clock pin ${f(timing.pinAudio)} s`
+);
+console.log(
+  `  app placement error: Speechmatics words ${sm0 != null && timing.pinAudio != null ? `${Math.round((timing.pinAudio - sm0) * 1000)} ms` : "—"}, Deepgram words ${
+    dg0 != null && timing.appDeepgramT0 != null ? `${Math.round((timing.appDeepgramT0 - dg0) * 1000)} ms` : "—"
+  } (negative = drawn early)`
+);
+console.log(`  heard: Deepgram ${pw.deepgram.length} words, Speechmatics ${pw.speechmatics.length} words`);
+console.log(`  app markers: ${countBy(moments, (m) => `${m.source}:${m.raw}`)}`);
+
+const scriptId = flag("--script");
+const labelsPath = join(dir, "labels.json");
+if (scriptId) {
+  const script = testScript(scriptId);
+  if (!script) throw new Error(`unknown script ${scriptId}`);
+  writeFileSync(join(dir, "test.json"), JSON.stringify({ script: script.id }, null, 2));
+  const prov = pw.deepgram.length ? pw.deepgram : pw.speechmatics;
+  const words = truthWords(script, prov, meta.durationSec);
+  const existing = existsSync(labelsPath) ? (JSON.parse(readFileSync(labelsPath, "utf8")) as Labels & { prefilledFrom?: string }) : null;
+  if (!existing || existing.prefilledFrom) {
+    writeFileSync(labelsPath, JSON.stringify(prefillLabels(id, script, words), null, 2));
+    console.log(`  labels.json pre-filled from ${script.id}; words not heard by the provider (times guessed): ${words.filter((w) => w.guessed).map((w) => w.text).join(", ") || "none"}`);
+  } else {
+    console.log("  labels.json already edited by hand — kept as is");
+  }
+}
+
+if (existsSync(labelsPath)) {
+  const labels = JSON.parse(readFileSync(labelsPath, "utf8")) as Labels;
+  const r = evaluateLabels(labels, moments, pw.deepgram.length || pw.speechmatics.length);
+  const expected = r.hits.length + r.misses.length;
+  const right = r.hits.filter((h) => h.placement === "right").length;
+  const pass = r.misses.length === 0 && r.falseAlarms.length === 0 && right === r.hits.length;
+  const name = scriptId ? testScript(scriptId)!.id : (JSON.parse(existsSync(join(dir, "test.json")) ? readFileSync(join(dir, "test.json"), "utf8") : "{}").script ?? id);
+  console.log("");
+  console.log(
+    `RESULT ${name}: ${pass ? "PASS" : "FAIL"} — found ${r.hits.length}/${expected} expected (${right} on the right word/gap), ` +
+      `${r.falseAlarms.length} false alarms (${countBy(r.falseAlarms, (m) => m.raw)}), ${r.pauseChips.length} pause chips, ` +
+      `up to ${r.maxMarkersPerMoment} markers on one moment`
+  );
+  for (const h of r.hits)
+    console.log(`  hit  ${h.expected.type} ${f(h.expected.start)}–${f(h.expected.end)} s by ${h.by.map((m) => `${m.source}:${m.raw}${m.word ? `("${m.word}")` : ""}`).join(" + ")}${h.placement === "wrong-word" ? "  ← wrong word" : ""}`);
+  for (const m of r.misses) console.log(`  miss ${m.type} ${f(m.start)}–${f(m.end)} s${m.word != null ? ` on "${labels.words[m.word]?.text}"` : " (gap)"}`);
+  for (const m of r.falseAlarms) console.log(`  FA   ${m.source}:${m.raw} ${f(m.start)}–${f(m.end)} s${m.word ? ` on "${m.word}"` : ""}`);
+}

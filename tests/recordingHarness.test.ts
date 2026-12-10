@@ -72,3 +72,31 @@ test("recording model puts provider words and app tokens on audio time", () => {
   const toks = appTokens(lines, timing);
   assert.ok(Math.abs(toks[0].start - 1.9) < 1e-9);
 });
+
+import { alignWords, categoryOf, normWord, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
+import { testScript } from "../src/lib/debug/testScripts";
+
+test("normWord collapses stutter spellings", () => {
+  assert.equal(normWord("b-b-brother"), "brother");
+  assert.equal(normWord("Sssssunday,"), "sunday");
+  assert.equal(normWord("Coffee."), "coffee");
+});
+
+test("alignWords skips words the provider never heard and tolerates misspellings", () => {
+  const map = alignWords(["i", "would", "like", "a", "coffee"], ["would", "like", "uh", "coffees"]);
+  assert.deepEqual(map, [-1, 0, 1, -1, 3]);
+});
+
+test("pause types are pauses, never stutters", () => {
+  for (const t of ["natural", "thinking", "awkward", "severe", "hesitation_sequence"]) assert.equal(categoryOf(t), "pause");
+  assert.equal(categoryOf("stammer"), "prolongation");
+});
+
+test("prefillLabels puts T7 blocks in the gaps before the target words", () => {
+  const s = testScript("T7")!;
+  const prov = s.words.map((w, i) => ({ provider: "deepgram" as const, text: w, start: i, end: i + 0.5, confidence: 1, arrivedMs: 0, arrivedAudio: 0 }));
+  const labels = prefillLabels("x", s, truthWords(s, prov, 20));
+  const blocks = labels.events.filter((e) => e.type === "block");
+  assert.equal(blocks.length, 3);
+  assert.deepEqual(blocks.map((b) => [b.start, b.end, b.word]), [[3.5, 4, null], [7.5, 8, null], [13.5, 14, null]]);
+});
