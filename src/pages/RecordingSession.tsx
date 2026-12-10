@@ -786,7 +786,7 @@ export default function RecordingSession() {
               </h1>
               <p className="text-sm text-soft-gray/60 max-w-md mx-auto">
                 Pick a topic, then speak naturally for 60 seconds. BOLO
-                transcribes live and flags every stutter, stammer and pause.
+                transcribes live and flags moments you may want to review. You decide what counts.
               </p>
             </div>
             <TopicDrum onSelect={handleTopicSelect} />

@@ -1,4 +1,4 @@
-// ─── SLP-Approved Reading Passages ──────────────────────────────────────
+// ─── Targeted Reading Passages ───────────────────────────────────────────
 // Each passage targets specific phonetic groups with annotated difficulty.
 
 export interface PhoneticTarget {

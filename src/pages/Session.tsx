@@ -14,7 +14,7 @@ import { useLiveSensor } from "../hooks/useLiveSensor";
 import { usePaceEngine, usePaceSnapshot } from "../hooks/usePaceEngine";
 import { useAuth } from "../context/AuthContext";
 
-/** Simulated SLP report — in production Speechmatics + AI */
+/** Simulated practice report — in production Speechmatics + AI */
 function generateMockReport(_prompt: string, _words?: any[], disfluencies?: any[]) {
   const clarity = Math.floor(Math.random() * 20) + 72;
   const silentBlocks = disfluencies?.filter((d) => d.type === "silent_block").length || Math.floor(Math.random() * 4);
@@ -354,7 +354,7 @@ export default function Session() {
                     )}
                   </>
                 ) : (
-                  /* SLP Report Results */
+                  /* Practice Report Results */
                   <div className="w-full animate-fade-in">
                     {report && (
                       <div className="space-y-6">
@@ -412,7 +412,7 @@ export default function Session() {
 
                         {/* Action Plan */}
                         <div>
-                          <h3 className="font-heading text-sm font-semibold text-white mb-3">Your SLP Action Plan</h3>
+                          <h3 className="font-heading text-sm font-semibold text-white mb-3">Things to try next</h3>
                           <div className="space-y-2">
                             {report.actionPlan.exercises.map((ex) => (
                               <div key={ex.name} className="bg-white/5 rounded-xl p-3.5">

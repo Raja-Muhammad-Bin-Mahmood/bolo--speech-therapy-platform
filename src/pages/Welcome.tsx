@@ -116,7 +116,7 @@ export default function Welcome() {
           {/* Tagline */}
           <div className="glass rounded-full px-4 py-1.5 mb-6 inline-flex items-center gap-2 text-xs text-soft-gray animate-fade-in">
             <Sparkles className="w-3 h-3 text-neon-purple" />
-            <span>AI-Powered Speech Pathology</span>
+            <span>Speech practice at your own pace</span>
           </div>
 
           {/* Hero Title */}
@@ -219,7 +219,7 @@ export default function Welcome() {
               How BOLO Works
             </h2>
             <p className="text-soft-gray mt-3 max-w-md mx-auto">
-              Three practice modes designed by Speech-Language Pathologists.
+              Three ways to practice speaking, at your own pace.
             </p>
           </div>
 
@@ -232,7 +232,7 @@ export default function Welcome() {
               },
               {
                 title: "Script",
-                desc: "Read targeted text with SLP phonetic annotations. Perfect for structured practice.",
+                desc: "Read passages that target specific sounds. Good for structured practice.",
                 color: "from-electric-violet/20 to-neon-indigo/20",
               },
               {
