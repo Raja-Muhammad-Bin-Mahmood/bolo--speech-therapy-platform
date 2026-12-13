@@ -76,6 +76,7 @@ import {
 } from "../lib/manualAnnotations";
 import { trackSessionSave } from "../lib/sessionSaveStatus";
 import * as rec from "../lib/debug/recorder";
+import { transcriptionStatusText, waitForFinals } from "../lib/finishLanes";
 import { useRecPipelineTaps, useRecTap } from "../lib/debug/useRecorderTaps";
 import { diagBanner } from "../lib/diagnosticLog";
 
@@ -92,6 +93,9 @@ export default function SessionScript() {
   const [phase, setPhase] = useState<Phase>("ready");
   const [isRecording, setIsRecording] = useState(false);
   const finishLockRef = useRef(false);
+  /** Stop pressed: waiting for the last finals (Phase 2). */
+  const stoppingRef = useRef(false);
+  const [finishing, setFinishing] = useState(false);
 
   // ── Manual markers (SPACE / MARKER button) — same model as Free Speech ──
   const [markers, setMarkers] = useState<SessionMarker[]>([]);
@@ -225,17 +229,15 @@ export default function SessionScript() {
   }, [isRecording, reconciler.tokens, mergedDuplicateKeys]);
 
   // Wire PCM → Speechmatics + Deepgram (one shared mic stream).
+  // Each chunk carries its sample position on the session audio clock; the
+  // lanes keep audio until their socket is ready (lib/providerStream), and
+  // the clock pins itself on the first captured sample.
   useEffect(() => {
-    audio.setOnAudioData((buf) => {
-      ws.sendAudio(buf);
-      dg.sendAudio(buf);
+    audio.setOnAudioData((buf, startSample) => {
+      ws.sendAudio(buf, startSample);
+      dg.sendAudio(buf, startSample);
     });
   }, [audio, ws.sendAudio, dg.sendAudio]);
-
-  // Pin the shared session clock when Speechmatics confirms it's ready.
-  useEffect(() => {
-    if (ws.status === "connected") audio.pinClock();
-  }, [ws.status, audio]);
 
   // Feed the shared pace engine live (words + pauses).
   useEffect(() => {
@@ -341,6 +343,8 @@ export default function SessionScript() {
     matcher.reset();
     setIsRecording(true);
     setPhase("recording");
+    stoppingRef.current = false;
+    setFinishing(false);
     rec.begin("script", sessionIdRef.current, { passageId: passage.id, passageTitle: passage.title, passageText: passage.text });
     audio.start();
     ws.connect();
@@ -356,7 +360,6 @@ export default function SessionScript() {
   const finishSession = useCallback(() => {
     if (finishLockRef.current) return;
     finishLockRef.current = true;
-    rec.snapshotDom("live-at-stop");
     setIsRecording(false);
 
     // Capture final data BEFORE the pipeline resets.
@@ -468,19 +471,28 @@ export default function SessionScript() {
     recovery.annotations, mergedFinalChunks, disfluencyCollector,
   ]);
 
-  const handleStop = useCallback(() => {
+  // Stop: stop the mic, let both lanes send end-of-stream and deliver their
+  // last finals (lib/finishLanes), THEN build the review from the newest
+  // state. The live view stays up meanwhile with "Finishing…".
+  const finishRef = useRef(finishSession);
+  finishRef.current = finishSession;
+  const wsFinish = ws.finish;
+  const dgFinish = dg.finish;
+  const stopAndFinish = useCallback(async () => {
+    if (stoppingRef.current || finishLockRef.current) return;
+    stoppingRef.current = true;
+    rec.snapshotDom("live-at-stop");
+    setFinishing(true);
     audio.stop();
-    ws.disconnect();
-    dg.disconnect();
-    finishSession();
-  }, [audio, ws, dg, finishSession]);
+    const t0 = performance.now();
+    await waitForFinals([{ finish: wsFinish }, { finish: dgFinish }]);
+    rec.log("finals.waited", { ms: Math.round(performance.now() - t0) });
+    setFinishing(false);
+    finishRef.current();
+  }, [audio, wsFinish, dgFinish]);
 
-  const handleTimerComplete = useCallback(() => {
-    audio.stop();
-    ws.disconnect();
-    dg.disconnect();
-    finishSession();
-  }, [audio, ws, dg, finishSession]);
+  const handleStop = stopAndFinish;
+  const handleTimerComplete = stopAndFinish;
 
   const handleSelectPassage = (id: string) => {
     const found = SLP_PASSAGES.find((p) => p.id === id);
@@ -725,6 +737,11 @@ export default function SessionScript() {
                       ? "Follow the script — BOLO is tracking every word live"
                       : "Read the passage aloud — the script pages advance with you"}
                   </p>
+                  {isRecording && (
+                    <p className="text-micro text-soft-gray/50 text-center relative z-10" aria-live="polite">
+                      {transcriptionStatusText([ws.health, dg.health], { finishing, micReady: audio.isActive })}
+                    </p>
+                  )}
 
                   {ws.status === "error" && (
                     <div className="w-full glass-subtle rounded-xl px-3 py-2 text-center relative z-10">
