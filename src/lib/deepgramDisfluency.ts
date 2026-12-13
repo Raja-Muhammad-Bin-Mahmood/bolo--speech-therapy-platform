@@ -259,6 +259,23 @@ export interface DeepgramDetectorOptions {
   historyWindowMs?: number;
   /** Revision tolerance: interim word within this of token start (ms). */
   revisionToleranceMs?: number;
+  /**
+   * Rule E (interim-vs-final revision). OFF by default since Phase 2
+   * (2026-12-13): ASR interim text changes are normal and not revisions, and
+   * with words ~250 ms apart any NEIGHBOURING interim word falls inside the
+   * tolerance. On the user's recordings it produced 56 of 64 false alarms
+   * (27–28 on a fluent 30 s reading). Kept only for experiments; a real
+   * revision detector is Phase 3 work.
+   */
+  revisionRule?: boolean;
+  /**
+   * Rule F (timing-gap block gated by isSpeaking()). OFF by default since
+   * Phase 2: isSpeaking() is sampled when the final ARRIVES — while the user
+   * is already talking again — so every ordinary pause of 0.45–2.5 s became
+   * a "block" on the following word. Silence alone is never a block
+   * (Phase 3 direction).
+   */
+  gapBlockRule?: boolean;
 }
 
 const DEFAULT_DETECTOR_OPTIONS = {
@@ -268,6 +285,8 @@ const DEFAULT_DETECTOR_OPTIONS = {
   phraseWindowMs: 4000,
   historyWindowMs: 8000,
   revisionToleranceMs: 350,
+  revisionRule: false,
+  gapBlockRule: false,
 } satisfies Required<
   Omit<DeepgramDetectorOptions, "isSpeaking">
 >;
@@ -496,7 +515,7 @@ export class DeepgramDisfluencyDetector {
     }
     // E. Revision — an interim word occupied this interval with a DIFFERENT
     //    lexical form (the speaker abandoned/restarted the word).
-    if (!disfluency) {
+    if (!disfluency && this.opts.revisionRule) {
       evaluated.push("revision");
       if (this.revision(token)) {
         disfluency = this.tag("revision");
@@ -505,7 +524,7 @@ export class DeepgramDisfluencyDetector {
     }
     // F. Block — Deepgram word-timing gap gated by the BOLO RMS/isSpeaking
     //    gate so ordinary silence is NOT a block.
-    if (!disfluency) {
+    if (!disfluency && this.opts.gapBlockRule) {
       evaluated.push("block");
       if (this.block(token)) {
         disfluency = this.tag("block");

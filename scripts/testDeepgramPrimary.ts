@@ -226,7 +226,7 @@ function check(name: string, actual: string, expected: string) {
 
 // ── 6. Block: timing gap while speaking → next word underlined ──────────
 {
-  const det = new DeepgramDisfluencyDetector({ isSpeaking: () => true });
+  const det = new DeepgramDisfluencyDetector({ isSpeaking: () => true, gapBlockRule: true });
   det.processToken(makeWordToken("hello")); // fluent, sets lastWordEndMs
   tMs += 900; // gap of ~900ms while speaking → block
   const proc = det.processToken(makeWordToken("world"));
