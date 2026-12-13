@@ -320,10 +320,11 @@ export default function LabelRecording() {
       const region = sel ?? [current.start, current.end];
       const next = events.map((e) => {
         if (e.id !== current.id) return e;
-        if (answer === "no") return { ...e, status: "rejected" as const };
+        if (answer === "no") return { ...e, status: "rejected" as const, suggested: e.suggested ?? e.type };
         const { status: _s, ...rest } = e;
         return {
           ...rest,
+          suggested: e.suggested ?? e.type,
           type: form.type,
           start: +region[0].toFixed(3),
           end: +region[1].toFixed(3),

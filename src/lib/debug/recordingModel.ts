@@ -265,6 +265,8 @@ export interface LabelEvent {
   /** candidates: why the scanner marked this spot, and its ranking score */
   why?: string[];
   score?: number;
+  /** the type the scanner suggested, kept when the user answers */
+  suggested?: LabelType;
 }
 
 /** Ground truth only: candidates and rejected spots are not labels. */

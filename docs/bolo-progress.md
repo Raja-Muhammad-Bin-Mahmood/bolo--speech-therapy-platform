@@ -5,7 +5,7 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Test sc
 ## Status
 - **Phase 1: done** (2026-12-13). The Closer recording (e) is deferred by the user.
 - **Phase 2: done** (2026-12-13). Waiting for the user's go-ahead for Phase 3.
-- Phase 3 starts with labelling the user's real stammers (top priority, below).
+- **Phase 3: in progress** (2026-12-13). Step 1 tooling done, the user is labelling; step 2 research written (`docs/detection-research.md`); STOPPED for the user's choice of detection option (1 free signals / 2 + phoneme pass in the browser, recommended / 3 + phoneme pass on a backend). Nothing that costs money has been built.
 
 ## Tools (Phase 1)
 - **Recorder** (`src/lib/debug/recorder.ts`): dev server + `?debug=1` only. Per session it writes `recordings/<id>/` (gitignored; loopback-only endpoint in `vite/recordingsPlugin.ts`):
@@ -134,6 +134,14 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
    - long voiced onsets.
 2. The user confirms or corrects them on the labelling page.
 3. Those real labels become **the main test set**. The detector is judged first on whether it catches the user's real stammers **on the right word**, with few false alarms on fluent speech. The scripted T1–T10 are secondary.
+
+### Priority 0 — tooling (done 2026-12-13, `d826c29` + follow-up)
+- `npm run -s find:candidates [-- <id>…] [--dry] [--reseed]` pre-marks candidates in each `labels.json` (status `candidate`, `why`, `score`). Signals: provider part-words/fragments/repetition runs, restarted phrases, voice with no word, several bursts, held sounds, long words, long voiced onsets; audio-only spots where no provider heard. Re-scans keep every decision; spots overlapping existing labels aren't offered.
+- Labelling page review mode: `/debug/label?debug=1&rec=<id>` opens a recording; each candidate is zoomed, selected and played; Y yes / U unsure / N no / R replay / 1–7 type / ←→; every answer saves; the scanner's type is kept as `suggested`.
+- Only confirmed events are ground truth (`confirmedEvents`); `origin` script vs natural (`eventOrigin`); `check:rec` prints natural stammers separately and its `--script` pre-fill no longer overwrites a file with the user's work.
+- `--reseed` was used on `11-10-41` and `11-12-10` (their T2/T4 pre-fills described the wrong passage; no user edits). Backups of every labels.json before the scan: `%TEMP%\claude-labels-backup`.
+- First scan: 57 candidates over 14 recordings. `npm run -s measure:candidates` gives precision per signal, type kept, and scanner recall (hand-added stammers = misses).
+- Regression (`test:recordings`) uses a fixed list of 5 ids and only confirmed events. Confirmed natural stammers there will show up as misses until the detector improves; refresh the baseline after the detector work.
 
 ### Direction (decided by the user, 2026-12-10)
 - Silence alone is never a block. A pause is a pause unless there is evidence of struggle (e.g. a tense or abrupt onset after the gap, partial sound attempts, or the provider marking a fragment).
