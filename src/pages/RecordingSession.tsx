@@ -539,7 +539,7 @@ export default function RecordingSession() {
     const buckets = Math.max(1, Math.ceil(lastEnd / bucket));
     const series = Array.from({ length: buckets }, () => ({ sum: 0, count: 0 }));
     for (const w of taggedWords) {
-      const idx = Math.min(buckets - 1, Math.floor(w.startTime / bucket));
+      const idx = Math.max(0, Math.min(buckets - 1, Math.floor(w.startTime / bucket)));
       series[idx].sum += w.confidence;
       series[idx].count++;
     }
