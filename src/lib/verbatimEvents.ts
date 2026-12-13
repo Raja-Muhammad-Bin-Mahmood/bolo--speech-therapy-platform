@@ -1,0 +1,147 @@
+/**
+ * BOLO — stammer evidence from a VERBATIM word list (one provider's final
+ * words, in time order). Pure and shared by:
+ *   - the app: Speechmatics part-words ("per per per Paris") become a
+ *     `verbatim` lane in sessionMoments instead of being ignored;
+ *   - the labelling scanner (stammerCandidates.ts);
+ *   - the verbatim bake-off scoring (AssemblyAI / ElevenLabs / Gemini).
+ *
+ * What it reads:
+ *   sound_repetition  a run of fragments before a word: "per per per Paris",
+ *                     "P P passengers", "Ka ka car"; one token that is a
+ *                     prefix of the next ("p passengers"); hyphenated forms
+ *                     verbatim services write ("p-p-paris", "b- brother").
+ *   word_repetition   the same whole word in a row ("it's it's", "we we we").
+ *   revision          the same 2–4 words again within a few seconds
+ *                     ("Most of the … Most of the").
+ *   interjection      a filler word (um, uh, er…).
+ * A sound repetition targets the word being attempted (`target`) when the
+ * transcript has it; otherwise it sits on the fragments.
+ */
+
+export interface VWord {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export type VerbatimType = "sound_repetition" | "word_repetition" | "revision" | "interjection";
+
+export interface VerbatimEvent {
+  type: VerbatimType;
+  /** whole span: first fragment/repeat → end of the target (or the run) */
+  start: number;
+  end: number;
+  /** the word being attempted (sound repetition) or repeated, if present */
+  target: VWord | null;
+  /** the words that make up the evidence, as heard */
+  heard: string;
+  /** "part-word" = a fragment really was transcribed; others are word-level */
+  kind: "part-word" | "hyphenated" | "repeat" | "restart" | "filler";
+}
+
+export const norm = (s: string) => s.toLowerCase().replace(/[^a-z']/g, "");
+const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "hmm", "mm", "uhm", "umm", "uhh"]);
+export const isFiller = (s: string) => FILLERS.has(norm(s));
+
+/** crude first sound: "car" and "ka" both start with k */
+export const firstSound = (s: string) => {
+  const w = norm(s);
+  if (/^c[aou]/.test(w) || w.startsWith("k") || w.startsWith("q")) return "k";
+  if (w.startsWith("ph")) return "f";
+  if (/^c[eiy]/.test(w)) return "s";
+  return w[0] ?? "";
+};
+
+export const COMMON_WORDS = new Set(
+  ("a an the i to of in on at it is be we he me my so do go no up us as or by if oh um uh er ah hm mm and but for you was are " +
+    "she her his its him has had not can did get got see say way who why how all one two new now out our day too any may yes let put use " +
+    "it's i'm that this they them then than there their what when with will would just like okay well very").split(" ")
+);
+const SHORT_REAL = /^(car|cat|sat|sun|mat|man|dog|big|red|bad|end|old|eat|run|try|ask|own)$/;
+/** a piece of a word rather than a word: "p", "ka", "per", "puh" */
+export const isFragment = (a: string) => a.length <= 3 && !COMMON_WORDS.has(a) && !SHORT_REAL.test(a);
+
+const startsLike = (frag: string, word: string) => {
+  const f = norm(frag);
+  const w = norm(word);
+  return w.length > f.length && (w.startsWith(f) || (f.length <= 2 && firstSound(f) === firstSound(w)));
+};
+
+export function verbatimEvents(wordsIn: readonly VWord[]): VerbatimEvent[] {
+  const ws = [...wordsIn].filter((w) => norm(w.text) || /-/.test(w.text)).sort((a, b) => a.start - b.start);
+  const out: VerbatimEvent[] = [];
+  for (let i = 0; i < ws.length; i++) {
+    const raw = ws[i].text.trim();
+    const a = norm(raw);
+    if (FILLERS.has(a)) {
+      out.push({ type: "interjection", start: ws[i].start, end: ws[i].end, target: ws[i], heard: raw, kind: "filler" });
+      continue;
+    }
+    // hyphenated in one token: "p-p-paris", "st-st-start"
+    const parts = raw.toLowerCase().split("-").map(norm).filter(Boolean);
+    if (parts.length >= 2 && parts.slice(0, -1).every((p) => startsLike(p, parts.at(-1)!) || p === parts.at(-1))) {
+      out.push({ type: "sound_repetition", start: ws[i].start, end: ws[i].end, target: ws[i], heard: raw, kind: "hyphenated" });
+      continue;
+    }
+    // a cut-off token ("b-", "pa—") followed by the word it starts
+    if (/[-—]$/.test(raw) && a) {
+      let j = i;
+      while (j + 1 < ws.length && /[-—]$/.test(ws[j + 1].text.trim()) && ws[j + 1].start - ws[j].end < 1.5) j++;
+      const next = ws[j + 1];
+      const target = next && next.start - ws[j].end < 1.5 && startsLike(a, next.text) ? next : null;
+      out.push({
+        type: "sound_repetition",
+        start: ws[i].start,
+        end: target ? target.end : ws[j].end,
+        target,
+        heard: ws.slice(i, target ? j + 2 : j + 1).map((w) => w.text).join(" "),
+        kind: "hyphenated",
+      });
+      i = target ? j + 1 : j;
+      continue;
+    }
+    if (!a) continue;
+    // run of the same token
+    let j = i;
+    while (j + 1 < ws.length && norm(ws[j + 1].text) === a && ws[j + 1].start - ws[j].end < 1.5) j++;
+    const next = ws[j + 1];
+    const near = !!next && next.start - ws[j].end < 1.5;
+    if (near && !COMMON_WORDS.has(a) && startsLike(a, next.text) && (j > i || a.length <= 3)) {
+      out.push({ type: "sound_repetition", start: ws[i].start, end: next.end, target: next, heard: ws.slice(i, j + 2).map((w) => w.text).join(" "), kind: "part-word" });
+      i = j + 1;
+      continue;
+    }
+    if (j > i && isFragment(a)) {
+      // a repeated fragment only has to share the first sound ("per per per Paris")
+      const target =
+        ws.slice(j + 1).find((w) => w.start - ws[j].end < 4 && norm(w.text).length > a.length && (startsLike(a, w.text) || firstSound(a) === firstSound(w.text))) ?? null;
+      out.push({
+        type: "sound_repetition",
+        start: ws[i].start,
+        end: target ? target.end : ws[j].end,
+        target,
+        heard: ws.slice(i, j + 1).map((w) => w.text).join(" ") + (target ? ` … ${target.text}` : ""),
+        kind: "part-word",
+      });
+      i = j;
+      continue;
+    }
+    if (j > i) {
+      out.push({ type: "word_repetition", start: ws[i].start, end: ws[j].end, target: ws[i], heard: ws.slice(i, j + 1).map((w) => w.text).join(" "), kind: "repeat" });
+      i = j;
+      continue;
+    }
+    // restarted phrase: the same 2–4 words again within a few seconds
+    for (let n = 4; n >= 2; n--) {
+      if (i + 2 * n > ws.length) continue;
+      let same = true;
+      for (let k = 0; k < n && same; k++) same = norm(ws[i + k].text) === norm(ws[i + n + k].text) && !!norm(ws[i + k].text);
+      if (!same || ws[i + n].start - ws[i + n - 1].end > 6) continue;
+      out.push({ type: "revision", start: ws[i].start, end: ws[i + n].start, target: null, heard: ws.slice(i, i + n).map((w) => w.text).join(" "), kind: "restart" });
+      i += n - 1;
+      break;
+    }
+  }
+  return out;
+}

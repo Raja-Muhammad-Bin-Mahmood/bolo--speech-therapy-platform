@@ -23,6 +23,7 @@
  *
  * Detected moments stay suggestions until the user confirms them.
  */
+import { verbatimEvents } from "./verbatimEvents";
 
 export type MomentCategory =
   | "interjection"
@@ -72,7 +73,9 @@ export function momentCategory(raw: string): MomentCategory {
   }
 }
 
-export type MomentLane = "dsp" | "tag" | "token" | "pause";
+/** verbatim = a provider kept a part-word ("per per per Paris"):
+ *  src/lib/verbatimEvents.ts on the Speechmatics final words. */
+export type MomentLane = "dsp" | "tag" | "token" | "pause" | "verbatim";
 
 /** One raw report from one lane (times in seconds, session clock). */
 export interface MomentSource {
@@ -261,7 +264,9 @@ interface PauseLike extends TimedEvent {
 /**
  * Moments from the session's shown transcript: the token array, the
  * Speechmatics word tags (only those on a shown Speechmatics word), the
- * merged DSP events and the coloured pause chips.
+ * merged DSP events and the coloured pause chips — plus the Speechmatics
+ * part-words (every Speechmatics word, shown or hidden behind a Deepgram
+ * duplicate): "per per per Paris" is a sound repetition on "Paris".
  */
 export function momentsFromSession(p: {
   tokens: readonly TokenLike[];
@@ -290,9 +295,33 @@ export function momentsFromSession(p: {
     sources.push({ lane: "tag", type: tag, start: s / 1000, end: (Number.isFinite(e) ? e : s) / 1000, wordStartMs: Math.round(s) });
   }
   for (const e of p.dspEvents ?? []) sources.push({ lane: "dsp", type: e.type, start: e.startTime, end: e.endTime });
+  sources.push(...partWordSources(p.tokens, words));
   for (const pe of p.pauseEvents ?? []) {
     if (pe.shouldColor === false) continue;
     sources.push({ lane: "pause", type: pe.type, start: pe.startTime, end: pe.endTime });
   }
   return buildMoments(words, sources);
+}
+
+/** Speechmatics part-words and fragments as evidence (Phase 3). Only real
+ *  fragments count here ("per per per", "p-p-paris", "b-"): whole-word
+ *  repetitions and fillers already come from the token lane. The moment
+ *  sits on the attempted word when the transcript shows it. */
+function partWordSources(tokens: readonly TokenLike[], shown: readonly MomentWord[]): MomentSource[] {
+  const sm = tokens
+    .filter((t) => t.source === "speechmatics")
+    .map((t) => ({ text: t.word, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000 }));
+  const out: MomentSource[] = [];
+  for (const e of verbatimEvents(sm)) {
+    if (e.type !== "sound_repetition") continue;
+    const t = e.target;
+    // the shown word at the target's place (it may be the Deepgram copy)
+    const onWord = t ? shown.find((w) => Math.min(w.end, t.end) - Math.max(w.start, t.start) > 0.5 * Math.min(w.end - w.start, t.end - t.start)) : undefined;
+    out.push(
+      onWord
+        ? { lane: "verbatim", type: "sound_repetition", start: onWord.start, end: onWord.end, wordStartMs: Math.round(onWord.start * 1000) }
+        : { lane: "verbatim", type: "sound_repetition", start: e.start, end: e.end }
+    );
+  }
+  return out;
 }

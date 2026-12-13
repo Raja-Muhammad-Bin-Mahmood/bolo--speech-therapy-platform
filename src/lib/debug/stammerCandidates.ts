@@ -20,6 +20,7 @@
  * Audio time = seconds from sample 0 of audio.wav (see recordingModel.ts).
  */
 import type { LabelType } from "./recordingModel";
+import { isFiller, norm, verbatimEvents } from "../verbatimEvents";
 
 export interface CandWord {
   text: string;
@@ -183,106 +184,33 @@ function percentile(xs: Float32Array, p: number): number {
   return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : -120;
 }
 
-// ─── text signals ───────────────────────────────────────────────────────
-
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z']/g, "");
-/** crude first sound: "car" and "ka" both start with k */
-const firstSound = (s: string) => {
-  const w = norm(s);
-  if (/^c[aou]/.test(w) || w.startsWith("k") || w.startsWith("q")) return "k";
-  if (w.startsWith("ph")) return "f";
-  if (/^c[eiy]/.test(w)) return "s";
-  return w[0] ?? "";
-};
-const FUNCTION_WORDS = new Set(
-  ("a an the i to of in on at it is be we he me my so do go no up us as or by if oh um uh er ah hm mm and but for you was are " +
-    "she her his its him has had not can did get got see say way who why how all one two new now out our day too any may yes let put use " +
-    "it's i'm that this they them then than there their what when with will would just like okay well very").split(" ")
-);
-/** a piece of a word rather than a word: "p", "ka", "per", "puh" */
-const isFragment = (a: string) => a.length <= 3 && !FUNCTION_WORDS.has(a) && !/^(car|cat|sat|sun|mat|man|dog|big|red|bad|end|old|eat|run|try|ask|own)$/.test(a);
-const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "hmm", "mm", "uhm"]);
+// ─── text signals (shared rules: src/lib/verbatimEvents.ts) ─────────────
 
 function textCandidates(words: CandWord[]): Candidate[] {
   const out: Candidate[] = [];
   const byProv = new Map<string, CandWord[]>();
   for (const w of words) byProv.set(w.provider, [...(byProv.get(w.provider) ?? []), w]);
-  for (const [prov, ws0] of byProv) {
-    const ws = [...ws0].sort((a, b) => a.start - b.start).filter((w) => norm(w.text));
+  for (const [prov, ws] of byProv) {
     const name = prov === "speechmatics" ? "Speechmatics" : prov === "deepgram" ? "Deepgram" : prov;
-    for (let i = 0; i < ws.length; i++) {
-      const a = norm(ws[i].text);
-      if (FILLERS.has(a)) continue;
-      // run of the same token
-      let j = i;
-      while (j + 1 < ws.length && norm(ws[j + 1].text) === a && ws[j + 1].start - ws[j].end < 1.5) j++;
-      const next = ws[j + 1];
-      const nextN = next ? norm(next.text) : "";
-      const near = next && next.start - ws[j].end < 1.5;
-      const partOfNext =
-        near && nextN.length > a.length && !FUNCTION_WORDS.has(a) && (nextN.startsWith(a) || (a.length <= 2 && firstSound(a) === firstSound(nextN)));
-      if (partOfNext && (j > i || a.length <= 3)) {
-        const shown = ws.slice(i, j + 2).map((w) => w.text).join(" ");
-        out.push({
-          start: ws[i].start,
-          end: Math.min(next.end, next.start + 0.25),
-          type: "sound_repetition",
-          score: j > i ? 0.85 : 0.6,
-          why: [`${name} heard “${shown}” (part of the word, then the word)`],
-          wordAt: next.start,
-          unheard: false,
-        });
-        i = j;
-        continue;
-      }
-      if (j > i && isFragment(a)) {
-        // "p P", "Per Per", "car car car" before a word the ASR lost: a
-        // sound/syllable repetition. Attach it to the next word that starts
-        // with the same sound, if one follows soon.
-        const target = ws.slice(j + 1).find((w) => w.start - ws[j].end < 4 && firstSound(w.text) === firstSound(a) && norm(w.text).length > a.length);
-        out.push({
-          start: ws[i].start,
-          end: target ? Math.min(target.end, target.start + 0.25) : ws[j].end,
-          type: "sound_repetition",
-          score: 0.75,
-          why: [`${name} heard the fragment “${ws.slice(i, j + 1).map((w) => w.text).join(" ")}”${target ? ` before “${target.text}”` : ""}`],
-          wordAt: target?.start ?? null,
-          unheard: false,
-        });
-        i = j;
-        continue;
-      }
-      if (j > i) {
-        out.push({
-          start: ws[i].start,
-          end: ws[j].end,
-          type: "word_repetition",
-          score: 0.7,
-          why: [`${name} heard “${ws.slice(i, j + 1).map((w) => w.text).join(" ")}”`],
-          wordAt: ws[j].start,
-          unheard: false,
-        });
-        i = j;
-        continue;
-      }
-      // restarted phrase: the same 2–4 words again within a few seconds
-      for (let n = 4; n >= 2; n--) {
-        if (i + 2 * n > ws.length) continue;
-        let same = true;
-        for (let k = 0; k < n && same; k++) same = norm(ws[i + k].text) === norm(ws[i + n + k].text);
-        if (!same || ws[i + n].start - ws[i + n - 1].end > 6) continue;
-        out.push({
-          start: ws[i].start,
-          end: ws[i + n].start,
-          type: "revision",
-          score: 0.6,
-          why: [`${name} heard the phrase “${ws.slice(i, i + n).map((w) => w.text).join(" ")}” twice in a row (restart)`],
-          wordAt: null,
-          unheard: false,
-        });
-        i += n - 1;
-        break;
-      }
+    for (const e of verbatimEvents(ws)) {
+      if (e.type === "interjection") continue;
+      const why =
+        e.kind === "restart"
+          ? `${name} heard the phrase “${e.heard}” twice in a row (restart)`
+          : e.kind === "repeat"
+            ? `${name} heard “${e.heard}”`
+            : e.target && e.kind === "part-word" && !e.heard.includes("…")
+              ? `${name} heard “${e.heard}” (part of the word, then the word)`
+              : `${name} heard the fragment “${e.heard.replace(/ … .*$/, "")}”${e.target ? ` before “${e.target.text}”` : ""}`;
+      out.push({
+        start: e.start,
+        end: e.target && e.type === "sound_repetition" ? Math.min(e.end, e.target.start + 0.25) : e.end,
+        type: e.type,
+        score: e.type === "sound_repetition" ? (e.heard.split(" ").length > 2 ? 0.85 : 0.6) : e.type === "word_repetition" ? 0.7 : 0.6,
+        why: [why],
+        wordAt: e.type === "revision" ? null : e.target?.start ?? null,
+        unheard: false,
+      });
     }
   }
   return out;
@@ -413,7 +341,7 @@ export function findCandidates(input: CandidateInput): Candidate[] {
 
   // ── long words / long voiced onsets ──
   for (const w of sorted) {
-    if (FILLERS.has(norm(w.text))) continue;
+    if (isFiller(w.text)) continue;
     const letters = norm(w.text).replace(/'/g, "").length;
     const expected = Math.max(0.25, 0.1 + 0.07 * letters);
     const dur = w.end - w.start;
