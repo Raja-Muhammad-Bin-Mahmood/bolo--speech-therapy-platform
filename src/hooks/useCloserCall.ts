@@ -476,9 +476,9 @@ export function useCloserCall() {
     // One mic stream feeds ALL lanes: Speechmatics (user transcript),
     // Deepgram (hidden disfluency detection) and Gemini Live (customer
     // hears the user + barge-in VAD).
-    mic.setOnAudioData((chunk) => {
-      stt.sendAudio(chunk);
-      dg.sendAudio(chunk);
+    mic.setOnAudioData((chunk, startSample) => {
+      stt.sendAudio(chunk, startSample);
+      dg.sendAudio(chunk, startSample);
       live.sendPcm(chunk);
     });
 

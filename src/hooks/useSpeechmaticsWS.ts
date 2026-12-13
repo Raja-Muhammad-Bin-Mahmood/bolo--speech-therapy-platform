@@ -1,6 +1,20 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import { callProviderFunction } from "../lib/providerAccess";
 import * as rec from "../lib/debug/recorder";
+import {
+  AudioBacklog,
+  IDLE_HEALTH,
+  INTENTIONAL_CLOSE,
+  MAX_RECONNECT_ATTEMPTS,
+  healthChanged,
+  isRetryableConnectError,
+  reconnectDelayMs,
+  resumeSample,
+  socketLagSec,
+  streamingState,
+  toPcm16,
+  type LinkHealth,
+} from "../lib/providerStream";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -20,9 +34,9 @@ export interface TranscriptChunk {
   words: TranscriptWord[];
   /** Index of the utterance this chunk belongs to (increments on EndOfUtterance) */
   utterance?: number;
-  /** Start time (seconds) of the first word in this chunk — as returned by the API. */
+  /** Start time (seconds, session audio clock) of the first word in this chunk. */
   startTime: number;
-  /** End time (seconds) of the last word in this chunk — as returned by the API. */
+  /** End time (seconds, session audio clock) of the last word in this chunk. */
   endTime: number;
 }
 
@@ -32,19 +46,30 @@ export interface SpeechmaticsWSState {
   /** Number of EndOfUtterance messages received (line-break signal) */
   utteranceCount: number;
   error: string | null;
+  /** Transport health: slow upload, reconnecting, lost (lib/providerStream). */
+  health: LinkHealth;
 }
 
 // ─── Speechmatics endpoint (eu2 region, language pinned via path) ────────
 
 const WS_URL = "wss://eu2.rt.speechmatics.com/v2/en";
+/** Bytes per sample sent: PCM16 (half the upload of the old float32). */
+const BYTES_PER_SAMPLE = 2;
+/** No message from Speechmatics for this long while streaming → reconnect. */
+const SILENCE_TIMEOUT_MS = 15000;
 
 // ─── Hook ───────────────────────────────────────────────────────────────
 //
 // NOTE — no disfluency/filler filtering exists in this module, on purpose.
 // The Speechmatics request disables filtering (remove_disfluencies: false)
-// and the parser below stores the returned word text VERBATIM. Nothing in
-// BOLO removes, normalizes, deduplicates, or "corrects" Speechmatics output
-// before it reaches the transcript UI.
+// and the parser below stores the returned word text VERBATIM.
+//
+// Transport (Phase 2): audio is kept from the first captured sample and
+// flushed once Speechmatics confirms RecognitionStarted, so nothing said
+// while the socket was connecting is lost. Word times are placed on the
+// session audio clock: streamStartSample / rate + Speechmatics time. A
+// dropped or stalled socket reconnects and resumes from the end of the last
+// final word. finish() sends EndOfStream and waits for EndOfTranscript.
 
 export function useSpeechmaticsWS() {
   const [state, setState] = useState<SpeechmaticsWSState>({
@@ -52,199 +77,226 @@ export function useSpeechmaticsWS() {
     transcripts: [],
     utteranceCount: 0,
     error: null,
+    health: IDLE_HEALTH,
   });
   const wsRef = useRef<WebSocket | null>(null);
   const transcriptsRef = useRef<TranscriptChunk[]>([]);
-  // Guards the handshake ordering: binary audio must NEVER reach the socket
-  // before the StartRecognition JSON config has been sent.
-  const configSentRef = useRef(false);
   // Strict two-way handshake: Speechmatics must send RecognitionStarted
   // BEFORE any audio is allowed to flow. Sending audio earlier makes
   // Speechmatics permanently drop the connection in silence.
   const isReadyRef = useRef(false);
-  // Watchdog: if the socket is open but Speechmatics sends nothing for this
-  // long, we surface "API NOT REPORTING BACK" so the user knows the provider
-  // (not the app) is at fault.
   const lastActivityRef = useRef(0);
   const watchdogRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const SILENCE_TIMEOUT_MS = 15000;
-  // EndOfUtterance counter: each EoU message increments this; stamped onto
-  // subsequent final chunks so TranscriptionChunks can break lines naturally.
   const utteranceCountRef = useRef(0);
 
-  // ── Connect (guarded: no-op if already connected — saves credits) ──
-  const connect = useCallback(async () => {
-    if (
-      wsRef.current &&
-      (wsRef.current.readyState === WebSocket.OPEN ||
-        wsRef.current.readyState === WebSocket.CONNECTING)
-    ) {
-      console.warn("Speechmatics already connected — skipping duplicate session");
-      return;
+  const backlogRef = useRef(new AudioBacklog());
+  /** A session is running: connect() was called and neither disconnect() nor finish() ended it. */
+  const activeRef = useRef(false);
+  /** Stop was pressed: EndOfStream is (or will be) sent; no reconnects. */
+  const finishingRef = useRef(false);
+  const finishDoneRef = useRef<(() => void) | null>(null);
+  const attemptsRef = useRef(0);
+  const reconnectsRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** End (session seconds) of the last final word — where a reconnect resumes. */
+  const lastFinalEndRef = useRef<number | null>(null);
+  /** Session seconds of the current stream's first sample (its t = 0). */
+  const streamStartSecRef = useRef(0);
+  /** The previous stream's first sample (resume point if nothing was finalized). */
+  const prevStreamStartRef = useRef<number | null>(null);
+  const healthRef = useRef<LinkHealth>(IDLE_HEALTH);
+  const generationRef = useRef(0);
+
+  const setHealth = useCallback((next: LinkHealth) => {
+    if (!healthChanged(healthRef.current, next)) return;
+    healthRef.current = next;
+    setState((prev) => ({ ...prev, health: next }));
+  }, []);
+
+  const stopWatchdog = () => {
+    if (watchdogRef.current) {
+      clearInterval(watchdogRef.current);
+      watchdogRef.current = null;
     }
-    // Clear transcripts for a fresh session
-    transcriptsRef.current = [];
-    setState((prev) => ({
-      ...prev,
-      status: "connecting",
-      error: null,
-      transcripts: [],
-      utteranceCount: 0,
-    }));
-    configSentRef.current = false;
-    isReadyRef.current = false;
-    utteranceCountRef.current = 0;
-    rec.log("ws.speechmatics.connect");
+  };
 
-    try {
-      // 1. Fetch a short-lived JWT from the edge function. Hosted
-      //    transcription needs a signed-in account: guests and local demo
-      //    accounts get "Sign in to use live transcription" (no request),
-      //    and 401 / 429 / network errors become clear messages.
-      const { token: jwt } = await callProviderFunction<{ token?: string }>(
-        "speechmatics-token",
-        "transcription"
-      );
-      console.log("Fetched temporary JWT:", jwt ? "SUCCESS" : "FAILED");
-      if (!jwt) throw new Error("No JWT in response");
+  const resolveFinish = () => {
+    const done = finishDoneRef.current;
+    finishDoneRef.current = null;
+    done?.();
+  };
 
-      // 2. Open WebSocket
-      console.log("Opening Speechmatics WebSocket...");
-      const ws = new WebSocket(
-        `${WS_URL}?jwt=${encodeURIComponent(jwt)}`
-      );
-      wsRef.current = ws;
-      rec.log("ws.speechmatics.create");
+  /** Send every buffered sample not yet sent on this stream. */
+  const drain = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !isReadyRef.current) return;
+    const b = backlogRef.current;
+    b.drain((data, start) => {
+      rec.sent("speechmatics", start, data.length);
+      ws.send(toPcm16(data));
+    });
+    if (b.streamStartSec != null) streamStartSecRef.current = b.streamStartSec;
+  }, []);
 
-      ws.onopen = () => {
-        rec.log("ws.speechmatics.open");
-        setState((prev) => ({ ...prev, status: "connected", error: null }));
-        lastActivityRef.current = Date.now();
+  const sendEndOfStream = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !isReadyRef.current) return false;
+    drain();
+    const msg = { message: "EndOfStream", last_seq_no: backlogRef.current.messagesOnStream };
+    ws.send(JSON.stringify(msg));
+    rec.log("ws.speechmatics.end-of-stream", msg);
+    return true;
+  }, [drain]);
 
-        // 3. Send StartRecognition message.
-        //    V2 SCHEMA (validated against the official Realtime API reference):
-        //    `transcript_filtering_config` is nested INSIDE
-        //    `transcription_config` — it is NOT a top-level StartRecognition
-        //    field. `remove_disfluencies: false` keeps fillers ("um", "uh")
-        //    AND all raw disfluent forms verbatim — the rawest lexical output
-        //    the API provides. `enable_partials: true` streams
-        //    AddPartialTranscript (interim) results so the UI sees a word
-        //    while it's still being spoken. `conversation_config` makes the
-        //    server emit EndOfUtterance after ~0.7s of real silence.
-        //    `max_delay` stays above end_of_utterance_silence_trigger.
-        //    `model` is the current field (`operating_point` is deprecated).
-        //    No LLM, no cleanup, no normalization of results.
-        const config = {
-          message: "StartRecognition",
-          audio_format: {
-            type: "raw",
-            encoding: "pcm_f32le",
-            sample_rate: 16000,
-          },
-          transcription_config: {
-            language: "en",
-            model: "enhanced",
-            enable_partials: true,
-            max_delay: 0.8,
-            conversation_config: {
-              end_of_utterance_silence_trigger: 0.7,
-            },
-            transcript_filtering_config: {
-              remove_disfluencies: false, // keep ALL disfluencies verbatim
-            },
-          },
-        };
-        ws.send(JSON.stringify(config));
-        rec.log("ws.speechmatics.send-config", { config });
-        configSentRef.current = true;
-        console.log("📡 StartRecognition config sent (audio may now flow)");
+  // ── Open one socket (first connection or a reconnect) ─────────────────
+  const openSocket = useCallback(
+    async (isReconnect: boolean) => {
+      const generation = ++generationRef.current;
+      isReadyRef.current = false;
+      try {
+        // Short-lived JWT from the signed-in edge function.
+        const { token: jwt } = await callProviderFunction<{ token?: string }>(
+          "speechmatics-token",
+          "transcription"
+        );
+        if (!jwt) throw new Error("No JWT in response");
+        if (generation !== generationRef.current || !activeRef.current) return;
 
-        // 4. Start watchdog: if Speechmatics sends no messages for
-        //    SILENCE_TIMEOUT_MS, flag it as API-not-reporting.
-        lastActivityRef.current = Date.now();
-        if (watchdogRef.current) clearInterval(watchdogRef.current);
-        watchdogRef.current = setInterval(() => {
-          const idle = Date.now() - lastActivityRef.current;
-          if (idle > SILENCE_TIMEOUT_MS) {
-            console.error("Speechmatics watchdog triggered — no activity for", idle, "ms");
-            setState((prev) => ({
-              ...prev,
-              status: "error",
-              error: "API NOT REPORTING BACK",
-            }));
-            if (watchdogRef.current) {
-              clearInterval(watchdogRef.current);
-              watchdogRef.current = null;
-            }
-          }
-        }, 2000);
-      };
+        const ws = new WebSocket(`${WS_URL}?jwt=${encodeURIComponent(jwt)}`);
+        wsRef.current = ws;
+        rec.log("ws.speechmatics.create", { reconnect: isReconnect });
 
-      ws.onmessage = (event) => {
-        rec.providerMessage("speechmatics", event.data);
-        try {
-          const msg = JSON.parse(event.data as string);
-          if (!msg || typeof msg !== "object") return;
-
-          // Any JSON from the API counts as activity (AudioAdded acks too)
+        ws.onopen = () => {
+          rec.log("ws.speechmatics.open");
+          if (!isReconnect) setState((prev) => ({ ...prev, status: "connected", error: null }));
           lastActivityRef.current = Date.now();
 
-          // ── Strict two-way handshake ───────────────────────────────
-          // Speechmatics must confirm it's ready BEFORE we send audio.
+          // StartRecognition (v2 schema). `transcript_filtering_config` sits
+          // INSIDE `transcription_config`; `remove_disfluencies: false` keeps
+          // fillers and raw disfluent forms verbatim. Audio is PCM16 (half
+          // the upload of float32; Phase 2 — a weak uplink stalled sessions).
+          const config = {
+            message: "StartRecognition",
+            audio_format: {
+              type: "raw",
+              encoding: "pcm_s16le",
+              sample_rate: backlogRef.current.sampleRate,
+            },
+            transcription_config: {
+              language: "en",
+              model: "enhanced",
+              enable_partials: true,
+              max_delay: 0.8,
+              conversation_config: {
+                end_of_utterance_silence_trigger: 0.7,
+              },
+              transcript_filtering_config: {
+                remove_disfluencies: false,
+              },
+            },
+          };
+          ws.send(JSON.stringify(config));
+          rec.log("ws.speechmatics.send-config", { config });
+
+          // Watchdog: nothing from Speechmatics for 15 s while streaming
+          // (it acks every chunk with AudioAdded) → the link is stalled;
+          // close it and reconnect instead of failing silently.
+          lastActivityRef.current = Date.now();
+          stopWatchdog();
+          watchdogRef.current = setInterval(() => {
+            if (wsRef.current !== ws) return;
+            const idle = Date.now() - lastActivityRef.current;
+            if (idle > SILENCE_TIMEOUT_MS && !finishingRef.current) {
+              rec.log("ws.speechmatics.stalled", { idleMs: idle });
+              stopWatchdog();
+              try {
+                ws.close(4000, "stalled");
+              } catch {
+                // already closing
+              }
+            }
+          }, 2000);
+        };
+
+        ws.onmessage = (event) => {
+          if (wsRef.current !== ws) return;
+          rec.providerMessage("speechmatics", event.data);
+          let msg: any;
+          try {
+            msg = JSON.parse(event.data as string);
+          } catch {
+            return; // non-JSON frames — ignore
+          }
+          if (!msg || typeof msg !== "object") return;
+          lastActivityRef.current = Date.now();
+
           if (msg.message === "RecognitionStarted") {
-            console.log("HANDSHAKE COMPLETE: Speechmatics is ready for audio.");
             isReadyRef.current = true;
+            attemptsRef.current = 0;
+            const b = backlogRef.current;
+            b.beginStream(
+              isReconnect
+                ? resumeSample(lastFinalEndRef.current, prevStreamStartRef.current, b.sampleRate)
+                : undefined
+            );
+            drain();
+            prevStreamStartRef.current = b.streamStart;
+            rec.log("ws.speechmatics.stream", { sample: b.streamStart, reconnect: isReconnect });
+            setHealth({ state: "live", lagSec: 0, reconnects: reconnectsRef.current });
+            if (finishingRef.current) sendEndOfStream();
             return;
           }
 
-          // Surface API errors/warnings instead of dropping them silently
+          if (msg.message === "EndOfTranscript") {
+            rec.log("ws.speechmatics.end-of-transcript");
+            try {
+              ws.close(INTENTIONAL_CLOSE, "Session ended");
+            } catch {
+              // already closing
+            }
+            resolveFinish();
+            return;
+          }
+
           if (msg.message === "Error" || msg.message === "Warning") {
             console.error("SPEECHMATICS SERVER ERROR:", msg);
             setState((prev) => ({
               ...prev,
               status: msg.message === "Error" ? "error" : prev.status,
-              error:
-                msg.reason ||
-                msg.type ||
-                msg.message ||
-                "Speechmatics API error",
+              error: msg.reason || msg.type || msg.message || "Speechmatics API error",
             }));
             return;
           }
 
-          // ── EndOfUtterance: user has fully stopped (silence trigger hit) ──
-          // This is the native line-break signal — close the current line
-          // and open a fresh one.
           if (msg.message === "EndOfUtterance") {
             utteranceCountRef.current += 1;
-            setState((prev) => ({
-              ...prev,
-              utteranceCount: utteranceCountRef.current,
-            }));
+            setState((prev) => ({ ...prev, utteranceCount: utteranceCountRef.current }));
             return;
           }
 
-          // Acks/control messages — ignore cleanly, never break execution
-          if (
-            msg.message === "AudioAdded" ||
-            msg.message === "EndOfTranscript" ||
-            !Array.isArray(msg.results) ||
-            msg.results.length === 0
-          ) {
+          if (msg.message === "AudioAdded" || !Array.isArray(msg.results) || msg.results.length === 0) {
             return;
           }
 
           const isFinal = msg.message === "AddTranscript";
-          const words = msg.results.map((r: any) => ({
+          const t0 = streamStartSecRef.current;
+          const after = isFinal ? lastFinalEndRef.current : null;
+          let words: TranscriptWord[] = msg.results.map((r: any) => ({
             word: r.alternatives?.[0]?.content || r.content || "",
-            startTime: r.start_time || 0,
-            endTime: r.end_time || 0,
+            startTime: t0 + (r.start_time || 0),
+            endTime: t0 + (r.end_time || 0),
             confidence: r.alternatives?.[0]?.confidence ?? 0.9,
           }));
-          // Verbatim join — no cleanup, no normalization, no dedup. "sssslap"
-          // stays "sssslap"; "rhrhrhro" stays "rhrhrhro"; repeated lexical
-          // material is preserved exactly as Speechmatics returned it.
-          const text = words.map((w: any) => w.word).join(" ");
+          // After a reconnect the resumed audio overlaps the last final word
+          // by up to one word: drop finals that start before it ended.
+          if (after != null) words = words.filter((w) => w.startTime >= after - 0.03);
+          if (words.length === 0) return;
+          if (isFinal) {
+            const end = Math.max(...words.map((w) => w.endTime));
+            lastFinalEndRef.current = Math.max(lastFinalEndRef.current ?? 0, end);
+          }
+          // Verbatim join — no cleanup, no normalization, no dedup.
+          const text = words.map((w) => w.word).join(" ");
 
           const chunk: TranscriptChunk = {
             text,
@@ -252,90 +304,209 @@ export function useSpeechmaticsWS() {
             isPartial: !isFinal,
             words,
             utterance: utteranceCountRef.current,
-            // Structured token metadata (seconds, as returned by the API).
-            startTime: words.length > 0 ? words[0].startTime : 0,
-            endTime:
-              words.length > 0 ? words[words.length - 1].endTime : 0,
+            startTime: words[0].startTime,
+            endTime: words[words.length - 1].endTime,
           };
 
-          // For partials, replace the last partial; for finals, append
-          if (!isFinal) {
-            const prev = transcriptsRef.current;
-            const filtered = prev.filter((t) => t.isFinal);
-            transcriptsRef.current = [...filtered, chunk];
-          } else {
-            // A final supersedes the trailing partial that previewed it —
-            // drop every non-final chunk so words never render twice.
-            const prev = transcriptsRef.current.filter((t) => t.isFinal);
-            transcriptsRef.current = [...prev, chunk];
-          }
+          // A final supersedes the trailing partial that previewed it; a
+          // partial replaces the previous partial.
+          const finals = transcriptsRef.current.filter((t) => t.isFinal);
+          transcriptsRef.current = [...finals, chunk];
+          setState((prev) => ({ ...prev, transcripts: transcriptsRef.current }));
+        };
 
+        ws.onerror = () => {
+          rec.log("ws.speechmatics.error");
+        };
+
+        ws.onclose = (ev: CloseEvent) => {
+          rec.log("ws.speechmatics.close", { code: ev.code, reason: ev.reason, clean: ev.wasClean });
+          if (wsRef.current !== ws) return;
+          stopWatchdog();
+          wsRef.current = null;
+          isReadyRef.current = false;
+          if (!activeRef.current || finishingRef.current) {
+            resolveFinish();
+            setState((prev) => ({ ...prev, status: "disconnected" }));
+            return;
+          }
+          scheduleReconnectRef.current(`closed ${ev.code}${ev.reason ? ` ${ev.reason}` : ""}`);
+        };
+      } catch (err: any) {
+        rec.log("ws.speechmatics.connect-failed", { error: String(err?.message || err) });
+        if (generation !== generationRef.current || !activeRef.current) return;
+        if (finishingRef.current) {
+          resolveFinish();
+          return;
+        }
+        if (!isRetryableConnectError(err)) {
+          // Sign-in needed or daily limit: say so; retrying won't help.
+          activeRef.current = false;
+          healthRef.current = IDLE_HEALTH;
           setState((prev) => ({
             ...prev,
-            transcripts: transcriptsRef.current,
+            status: "error",
+            error: err?.message || "Unknown error",
+            health: IDLE_HEALTH,
           }));
-        } catch {
-          // Non-JSON messages (audio echo, etc.) — ignore
+          return;
         }
-      };
+        scheduleReconnectRef.current(String(err?.message || err), err?.message);
+      }
+    },
+    [drain, sendEndOfStream, setHealth]
+  );
 
-      ws.onerror = () => {
-        rec.log("ws.speechmatics.error");
-        setState((prev) => ({
-          ...prev,
-          status: "error",
-          error: "WebSocket connection error",
-        }));
-      };
-
-      ws.onclose = (ev: CloseEvent) => {
-        rec.log("ws.speechmatics.close", { code: ev.code, reason: ev.reason, clean: ev.wasClean });
-        if (watchdogRef.current) {
-          clearInterval(watchdogRef.current);
-          watchdogRef.current = null;
-        }
-        setState((prev) => ({
-          ...prev,
-          status: "disconnected",
-        }));
-        wsRef.current = null;
-      };
-    } catch (err: any) {
-      rec.log("ws.speechmatics.connect-failed", { error: String(err?.message || err) });
+  // Reconnect after a drop, with backoff; gives up after a few attempts.
+  const scheduleReconnectRef = useRef<(why: string, userMessage?: string) => void>(() => {});
+  scheduleReconnectRef.current = (why: string, userMessage?: string) => {
+    attemptsRef.current += 1;
+    if (attemptsRef.current > MAX_RECONNECT_ATTEMPTS) {
+      rec.log("ws.speechmatics.gave-up", { why });
+      // The session goes on without this lane; a new connect() may start one.
+      activeRef.current = false;
+      setHealth({ state: "lost", lagSec: backlogRef.current.unsentSec, reconnects: reconnectsRef.current });
       setState((prev) => ({
         ...prev,
         status: "error",
-        error: err.message || "Unknown error",
+        error: userMessage || "Speechmatics connection lost",
       }));
+      return;
     }
-  }, []);
+    reconnectsRef.current += 1;
+    const delay = reconnectDelayMs(attemptsRef.current);
+    rec.log("ws.speechmatics.reconnect", { attempt: attemptsRef.current, delayMs: delay, why });
+    setHealth({ state: "reconnecting", lagSec: backlogRef.current.unsentSec, reconnects: reconnectsRef.current });
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      if (activeRef.current && !finishingRef.current) void openSocket(true);
+    }, delay);
+  };
 
-  // ── Send audio (silent drop if not ready — removes per-chunk log) ──
-  const sendAudio = useCallback((buffer: Float32Array) => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (!isReadyRef.current) return;
-    ws.send(buffer.buffer);
-    rec.sent("speechmatics");
-  }, []);
+  // ── Connect (guarded: no-op if a session is already running) ──────────
+  const connect = useCallback(async () => {
+    if (activeRef.current) {
+      console.warn("Speechmatics already connected — skipping duplicate session");
+      return;
+    }
+    activeRef.current = true;
+    finishingRef.current = false;
+    attemptsRef.current = 0;
+    reconnectsRef.current = 0;
+    lastFinalEndRef.current = null;
+    streamStartSecRef.current = 0;
+    prevStreamStartRef.current = null;
+    utteranceCountRef.current = 0;
+    backlogRef.current.reset();
+    transcriptsRef.current = [];
+    healthRef.current = { state: "connecting", lagSec: 0, reconnects: 0 };
+    setState({
+      status: "connecting",
+      error: null,
+      transcripts: [],
+      utteranceCount: 0,
+      health: healthRef.current,
+    });
+    rec.log("ws.speechmatics.connect");
+    await openSocket(false);
+  }, [openSocket]);
 
-  // ── Disconnect (keeps transcripts so final scoring can read them) ──
+  // ── Audio in: keep it, send it once the stream is ready ───────────────
+  const sendAudio = useCallback(
+    (buffer: Float32Array, startSample?: number) => {
+      if (!activeRef.current || finishingRef.current) return;
+      backlogRef.current.push(buffer, startSample);
+      drain();
+      const ws = wsRef.current;
+      const b = backlogRef.current;
+      const lag = b.unsentSec + (ws ? socketLagSec(ws.bufferedAmount, BYTES_PER_SAMPLE, b.sampleRate) : 0);
+      const h = healthRef.current;
+      if (h.state === "live" || h.state === "slow") {
+        setHealth({ state: streamingState(lag), lagSec: lag, reconnects: reconnectsRef.current });
+      } else if (h.state === "connecting" || h.state === "reconnecting") {
+        setHealth({ ...h, lagSec: lag });
+      }
+    },
+    [drain, setHealth]
+  );
+
+  /**
+   * Stop was pressed: send everything still buffered, then EndOfStream, and
+   * wait for Speechmatics' last finals (EndOfTranscript). Resolves at the
+   * latest after `timeoutMs` (+ up to 8 s while the upload is behind).
+   */
+  const finish = useCallback(
+    (timeoutMs = 4000): Promise<void> => {
+      if (!activeRef.current) return Promise.resolve();
+      finishingRef.current = true;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      const lag = healthRef.current.lagSec;
+      setHealth({ state: "finishing", lagSec: lag, reconnects: reconnectsRef.current });
+      return new Promise<void>((resolve) => {
+        const wait = timeoutMs + Math.min(8000, Math.round(lag * 1000));
+        const timer = setTimeout(() => {
+          rec.log("ws.speechmatics.finish-timeout", { waitMs: wait });
+          finishDoneRef.current = null;
+          resolve();
+        }, wait);
+        finishDoneRef.current = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const ws = wsRef.current;
+        if (!ws) {
+          resolveFinish();
+          return;
+        }
+        // Ready now → EndOfStream; still connecting → sent on RecognitionStarted.
+        sendEndOfStream();
+      }).finally(() => {
+        activeRef.current = false;
+        const ws = wsRef.current;
+        wsRef.current = null;
+        stopWatchdog();
+        if (ws) {
+          try {
+            ws.close(INTENTIONAL_CLOSE, "Session ended");
+          } catch {
+            // already closed
+          }
+        }
+        isReadyRef.current = false;
+        healthRef.current = IDLE_HEALTH;
+        setState((prev) => ({ ...prev, status: "idle", health: IDLE_HEALTH }));
+      });
+    },
+    [sendEndOfStream, setHealth]
+  );
+
+  // ── Disconnect now (keeps transcripts so final scoring can read them) ──
   const disconnect = useCallback(() => {
     rec.log("ws.speechmatics.disconnect");
-    if (watchdogRef.current) {
-      clearInterval(watchdogRef.current);
-      watchdogRef.current = null;
+    activeRef.current = false;
+    generationRef.current += 1;
+    stopWatchdog();
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
     }
-    if (wsRef.current) {
-      wsRef.current.close(1000, "Session ended");
-      wsRef.current = null;
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
+      try {
+        ws.close(INTENTIONAL_CLOSE, "Session ended");
+      } catch {
+        // already closed
+      }
     }
     isReadyRef.current = false;
-    configSentRef.current = false;
-    setState((prev) => ({
-      ...prev,
-      status: "idle",
-    }));
+    resolveFinish();
+    healthRef.current = IDLE_HEALTH;
+    setState((prev) => ({ ...prev, status: "idle", health: IDLE_HEALTH }));
   }, []);
 
   // ── Snapshot: copy of the current transcript list (for final scoring) ──
@@ -348,15 +519,16 @@ export function useSpeechmaticsWS() {
 
   useEffect(() => {
     return () => {
-      if (watchdogRef.current) {
-        clearInterval(watchdogRef.current);
-        watchdogRef.current = null;
-      }
+      activeRef.current = false;
+      generationRef.current += 1;
+      stopWatchdog();
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (wsRef.current) {
-        wsRef.current.close(1000, "Component unmount");
+        wsRef.current.close(INTENTIONAL_CLOSE, "Component unmount");
+        wsRef.current = null;
       }
     };
   }, []);
 
-  return { ...state, connect, sendAudio, disconnect, snapshotTranscripts };
+  return { ...state, connect, sendAudio, disconnect, finish, snapshotTranscripts };
 }

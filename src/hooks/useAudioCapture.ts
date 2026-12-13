@@ -65,8 +65,12 @@ export function useAudioCapture() {
   const smoothRef = useRef(0);
   const dataRef = useRef(new Float32Array(0));
 
-  // PCM forwarding to Speechmatics
-  const onAudioDataRef = useRef<((buffer: Float32Array) => void) | null>(null);
+  // PCM forwarding to the transcription lanes. `startSample` is the chunk's
+  // position on the session audio clock (samples since the first captured
+  // sample) — the providers place every word with it.
+  const onAudioDataRef = useRef<((buffer: Float32Array, startSample: number) => void) | null>(null);
+  /** Samples captured since start() — the session audio clock. */
+  const sampleCountRef = useRef(0);
 
   // Raw PCM tap for the recovery ring buffer (worklet clock, same stream
   // that feeds Speechmatics — so timestamps share one clock).
@@ -92,6 +96,12 @@ export function useAudioCapture() {
       // pinned when Speechmatics is ready). All detectors timestamp against
       // this single timeline.
       sessionClock.start();
+      // Session t=0 is the first captured sample (Phase 2): pin on the very
+      // first PCM chunk instead of waiting for a provider. Providers now
+      // receive audio from sample 0 (lib/providerStream), so their word
+      // times share this origin exactly.
+      sessionClock.requestPin();
+      sampleCountRef.current = 0;
 
       // ── Microphone constraint profile (TEST A / TEST B comparison) ──
       // Browser defaults (noiseSuppression=true, autoGainControl=true)
@@ -211,8 +221,10 @@ export function useAudioCapture() {
         const script = ctx.createScriptProcessor(4096, 1, 1);
         script.onaudioprocess = (e) => {
           const input = e.inputBuffer.getChannelData(0);
+          const startSample = sampleCountRef.current;
+          sampleCountRef.current += input.length;
           if (onAudioDataRef.current) {
-            onAudioDataRef.current(new Float32Array(input));
+            onAudioDataRef.current(new Float32Array(input), startSample);
           }
         };
         source.connect(script);
@@ -261,14 +273,21 @@ export function useAudioCapture() {
   self.current._handlePcmMessage = (msg: { t: number; buffer: Float32Array }) => {
     // Anchor the worklet clock — the shared session clock extrapolates its
     // smooth "now" from these anchors (single timeline, lib/sessionClock).
-    sessionClock.anchor(msg.t);
+    // msg.t is the chunk's START; it arrives when its END has been captured.
+    // Anchor on the end (like the ~10 ms frames) so now() has no 256 ms
+    // sawtooth between PCM and frame anchors.
+    const sr = sampleRateRef.current ?? 16000;
+    const chunkSec = msg.buffer.length / sr;
 
-    // Pin session t=0 on the FIRST PCM after the page signalled ASR-ready.
-    // The module applies ONE deterministic shift to all provisional
-    // timestamps; worklet time is the pinned origin everywhere after this.
+    // Pin session t=0 on the FIRST PCM chunk (requested in start()): the
+    // origin is that chunk's first sample.
     if (sessionClock.isPinPending()) {
-      sessionClock.pin();
+      sessionClock.anchor(msg.t);
+      sessionClock.pin(chunkSec);
     }
+    sessionClock.anchor(msg.t + chunkSec);
+    const startSample = sampleCountRef.current;
+    sampleCountRef.current += msg.buffer.length;
 
     // Debug recorder: every captured sample, before any provider gating.
     rec.pcm(msg.t, msg.buffer, sampleRateRef.current);
@@ -280,7 +299,7 @@ export function useAudioCapture() {
 
     // Forward PCM to the Speechmatics callback
     if (onAudioDataRef.current) {
-      onAudioDataRef.current(new Float32Array(msg.buffer));
+      onAudioDataRef.current(new Float32Array(msg.buffer), startSample);
     }
   };
 
@@ -315,7 +334,7 @@ export function useAudioCapture() {
   }, []);
 
   const setOnAudioData = useCallback(
-    (cb: ((buffer: Float32Array) => void) | null) => {
+    (cb: ((buffer: Float32Array, startSample: number) => void) | null) => {
       onAudioDataRef.current = cb;
     },
     []

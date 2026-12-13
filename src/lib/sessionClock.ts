@@ -18,11 +18,14 @@
  * never leaks into an event timestamp.
  *
  * ── Origin ────────────────────────────────────────────────────────────
- * Session t=0 is pinned when Speechmatics is ready — the first worklet
- * PCM message after the page signals readiness (the same "ASR-ready pin"
- * the codebase always used). Speechmatics word times share this origin
- * because the server numbers them from the start of the stream it
- * receives.
+ * Session t=0 is the FIRST CAPTURED SAMPLE (Phase 2, 2026-12-13). The
+ * capture hook requests the pin at start and the first worklet PCM chunk
+ * pins it. Provider streams start from buffered audio (lib/providerStream),
+ * and each stream knows the sample its t=0 sits on, so provider word times
+ * map onto this origin exactly: sessionTime = streamStartSample / rate +
+ * providerTime. (Before Phase 2 the pin waited for Speechmatics' socket to
+ * open, which put Speechmatics words 216–472 ms early on the user's
+ * recordings.)
  *
  * ── Pre-pin phase ────────────────────────────────────────────────────
  * Before the pin the clock runs PROVISIONALLY on the wall clock from the
@@ -112,11 +115,15 @@ export function isPinPending(): boolean {
 }
 
 /** Lock the origin from the most recent anchor (called on the first PCM
- *  message after requestPin()). Applies the single session shift. */
-export function pin(): void {
+ *  message after requestPin()). Applies the single session shift.
+ *  `chunkSec`: the pinning chunk's duration. The anchor is the chunk's
+ *  START but the message arrives once its END was captured, so the
+ *  provisional (wall-clock) time of the origin is now − chunkSec. Without
+ *  this the wall-clock DSP lanes sat one chunk (256 ms) late. */
+export function pin(chunkSec = 0): void {
   if (phase !== "provisional" || !anchorRef) return;
   workletT0 = anchorRef.workletT;
-  shift = provisionalWall0 != null ? (performance.now() - provisionalWall0) / 1000 : 0;
+  shift = provisionalWall0 != null ? Math.max(0, (performance.now() - provisionalWall0) / 1000 - chunkSec) : 0;
   phase = "pinned";
   pinPending = false;
   rec.log("clock.pin", { workletT0, shift });

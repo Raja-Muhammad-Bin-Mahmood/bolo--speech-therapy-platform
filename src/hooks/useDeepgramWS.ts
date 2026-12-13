@@ -4,9 +4,11 @@
  * Deepgram is the PRIMARY live transcript source. It consumes the SAME PCM
  * the Speechmatics socket consumes (the page tees the shared Float32 buffer),
  * so both providers live on the ONE BOLO session clock: Deepgram word times
- * (seconds, relative to its stream start) are mapped onto the session
- * timeline via the session-clock time captured when the first audio buffer
- * was sent.
+ * (seconds, relative to its stream start) are placed on the session audio
+ * clock as streamStartSample / rate + Deepgram time (Phase 2: audio is kept
+ * from the first captured sample and flushed when the socket opens; a drop
+ * reconnects and resumes from the end of the last final word; finish()
+ * sends CloseStream and waits for the last finals).
  *
  * Config (exact, per spec):
  *   model=nova-2, language=en-US, smart_format=true, filler_words=true,
@@ -49,10 +51,19 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import { callProviderFunction } from "../lib/providerAccess";
 import * as rec from "../lib/debug/recorder";
 import {
-  onPin,
-  shiftValue,
-  now as sessionClockNow,
-} from "../lib/sessionClock";
+  AudioBacklog,
+  IDLE_HEALTH,
+  INTENTIONAL_CLOSE,
+  MAX_RECONNECT_ATTEMPTS,
+  healthChanged,
+  isRetryableConnectError,
+  reconnectDelayMs,
+  resumeSample,
+  socketLagSec,
+  streamingState,
+  toPcm16,
+  type LinkHealth,
+} from "../lib/providerStream";
 import {
   normalizeLexicalWord,
   DeepgramDisfluencyDetector,
@@ -96,6 +107,8 @@ export interface DeepgramWSState {
   interimWords: DeepgramInterimWord[];
   /** Latest interim hypothesis text (display-only). */
   interimText: string;
+  /** Transport health: slow upload, reconnecting, lost (lib/providerStream). */
+  health: LinkHealth;
 }
 
 export interface UseDeepgramWSOptions {
@@ -144,16 +157,8 @@ function buildDgQuery(sampleRate: number): string {
   ].join("&");
 }
 
-/** Float32 PCM (-1..1) → PCM16 little-endian bytes for Deepgram. */
-function toPcm16(buffer: Float32Array): ArrayBuffer {
-  const copy = new Float32Array(buffer); // normalize to ArrayBuffer-backed
-  const i16 = new Int16Array(copy.length);
-  for (let i = 0; i < copy.length; i++) {
-    const s = Math.max(-1, Math.min(1, copy[i]));
-    i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-  }
-  return i16.buffer;
-}
+/** No message from Deepgram for this long while streaming → reconnect. */
+const SILENCE_TIMEOUT_MS = 15000;
 
 // ─── Block gate: RMS voice-activity (shared with the DSP lane) ──────────
 // Ordinary silence must NOT become a block — only a timing gap while the
@@ -252,6 +257,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
     finals: [],
     interimWords: [],
     interimText: "",
+    health: IDLE_HEALTH,
   });
   const wsRef = useRef<WebSocket | null>(null);
   /** Actual PCM sample rate declared in the live connection (spec §1). */
@@ -259,15 +265,22 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
   const readyRef = useRef(false);
   const finalsRef = useRef<DeepgramFinalWord[]>([]);
   const seenFinalRef = useRef<Set<string>>(new Set());
-  /**
-   * Session-relative ms at the moment Deepgram's stream started, on the
-   * PROVISIONAL axis. Deepgram is treated like every other producer: the
-   * pin event rebases it to the pinned axis (sessionClock.shiftValue()).
-   * Without that rebase the acoustic-event axis shifts away from the
-   * Deepgram-word axis at the pin, and acoustic corroboration (the purple
-   * underline's main evidence source) can never overlap a word.
-   */
+  /** Session ms of the current stream's first sample (its t = 0). */
   const streamStartMsRef = useRef<number | null>(null);
+  const backlogRef = useRef(new AudioBacklog());
+  /** A session is running: connect() was called and neither disconnect() nor finish() ended it. */
+  const activeRef = useRef(false);
+  /** Stop was pressed: CloseStream is (or will be) sent; no reconnects. */
+  const finishingRef = useRef(false);
+  const finishDoneRef = useRef<(() => void) | null>(null);
+  const attemptsRef = useRef(0);
+  const reconnectsRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** End (session ms) of the last final word — where a reconnect resumes. */
+  const lastFinalEndMsRef = useRef<number | null>(null);
+  const prevStreamStartRef = useRef<number | null>(null);
+  const healthRef = useRef<LinkHealth>(IDLE_HEALTH);
+  const generationRef = useRef(0)
   /**
    * Persistent, history-aware disfluency detector (ONE per recording
    * session). It holds the finalized-token history + interim hypothesis
@@ -285,7 +298,6 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
   }
   const watchdogRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastActivityRef = useRef(0);
-  const SILENCE_TIMEOUT_MS = 15000;
   /** Block detection state. */
   const speakingRef = useRef(false);
   const speechSampleRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -298,23 +310,49 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
   const acousticEventsRef = useRef<AcousticEvent[]>([]);
   acousticEventsRef.current = options?.acousticEvents ?? [];
 
-  // ── Pin rebase (session-clock origin lands) ──────────────────────────
-  // Deepgram's stream origin was captured on the PROVISIONAL axis; when the
-  // shared clock pins, every provisional timestamp shifts by the same delta.
-  // Rebase the stream origin AND the detector's internal history so both
-  // Deepgram words and acoustic events live on ONE axis thereafter — without
-  // this, the acoustic corroboration (purple underline) can never overlap a
-  // Deepgram word emitted after the pin.
-  useEffect(() => {
-    return onPin(() => {
-      const deltaMs = Math.round(shiftValue() * 1000); // −shift, 0 pre-pin
-      if (deltaMs === 0) return;
-      if (streamStartMsRef.current != null) {
-        streamStartMsRef.current += deltaMs;
-      }
-      detectorRef.current?.rebase(deltaMs);
-    });
+  const setHealth = useCallback((next: LinkHealth) => {
+    if (!healthChanged(healthRef.current, next)) return;
+    healthRef.current = next;
+    setState((prev) => ({ ...prev, health: next }));
   }, []);
+
+  const stopTimers = () => {
+    if (watchdogRef.current) {
+      clearInterval(watchdogRef.current);
+      watchdogRef.current = null;
+    }
+    if (speechSampleRef.current) {
+      clearInterval(speechSampleRef.current);
+      speechSampleRef.current = null;
+    }
+  };
+
+  const resolveFinish = () => {
+    const done = finishDoneRef.current;
+    finishDoneRef.current = null;
+    done?.();
+  };
+
+  /** Send every buffered sample not yet sent on this stream. */
+  const drain = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !readyRef.current) return;
+    const b = backlogRef.current;
+    b.drain((data, start) => {
+      rec.sent("deepgram", start, data.length);
+      ws.send(toPcm16(data));
+    });
+    if (b.streamStartSec != null) streamStartMsRef.current = b.streamStartSec * 1000;
+  }, []);
+
+  const sendCloseStream = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !readyRef.current) return false;
+    drain();
+    ws.send(JSON.stringify({ type: "CloseStream" }));
+    rec.log("ws.deepgram.close-stream");
+    return true;
+  }, [drain]);
 
   // ── RMS isSpeaking gate (BOLO energy gate, hysteresis) ──────────────
   const sampleSpeaking = useCallback(() => {
@@ -333,31 +371,10 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
     else if (speakingRef.current && rms < SPEAK_OFF_RMS) speakingRef.current = false;
   }, [options]);
 
-  // ── Connect (mint temp key → open socket) ──────────────────────────
-  const connect = useCallback(async () => {
-    if (
-      wsRef.current &&
-      (wsRef.current.readyState === WebSocket.OPEN ||
-        wsRef.current.readyState === WebSocket.CONNECTING)
-    ) {
-      console.warn("Deepgram already connected — skipping duplicate session");
-      return;
-    }
+  // ── Open one socket (first connection or a reconnect) ───────────────
+  const openSocket = useCallback(async (isReconnect: boolean) => {
+    const generation = ++generationRef.current;
     readyRef.current = false;
-    streamStartMsRef.current = null;
-    finalsRef.current = [];
-    seenFinalRef.current = new Set();
-    detectorRef.current?.reset();
-    speakingRef.current = false;
-    rec.log("ws.deepgram.connect");
-    setState({
-      status: "connecting",
-      error: null,
-      finals: [],
-      interimWords: [],
-      interimText: "",
-    });
-
     try {
       // Signed-in users only; guests get a sign-in message (no request).
       // The function returns which WebSocket auth scheme the token is for:
@@ -367,6 +384,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
         "transcription"
       );
       if (!token) throw new Error("No Deepgram token in response");
+      if (generation !== generationRef.current || !activeRef.current) return;
       const wsScheme = scheme === "bearer" ? "bearer" : "token";
 
       // ── REAL sample rate (spec §1) — the declared rate MUST match the
@@ -389,7 +407,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
         token,
       ]);
       wsRef.current = ws;
-      rec.log("ws.deepgram.create", { query: dgQuery });
+      rec.log("ws.deepgram.create", { query: dgQuery, reconnect: isReconnect });
 
       // ── RUNTIME CONFIG TRACE (spec §4) — sanitized, token NEVER logged.
       console.info(
@@ -403,7 +421,25 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       ws.onopen = () => {
         rec.log("ws.deepgram.open");
         readyRef.current = true; // audio may flow immediately (no handshake)
-        setState((prev) => ({ ...prev, status: "connected", error: null }));
+        attemptsRef.current = 0;
+        if (!isReconnect) setState((prev) => ({ ...prev, status: "connected", error: null }));
+        // Flush everything kept since the first captured sample (or, after a
+        // reconnect, since the end of the last final word).
+        const b = backlogRef.current;
+        b.beginStream(
+          isReconnect
+            ? resumeSample(
+                lastFinalEndMsRef.current == null ? null : lastFinalEndMsRef.current / 1000,
+                prevStreamStartRef.current,
+                b.sampleRate
+              )
+            : undefined
+        );
+        drain();
+        prevStreamStartRef.current = b.streamStart;
+        rec.log("ws.deepgram.stream", { sample: b.streamStart, reconnect: isReconnect });
+        setHealth({ state: "live", lagSec: 0, reconnects: reconnectsRef.current });
+        if (finishingRef.current) sendCloseStream();
         // ── AUTH PROOF (acceptance §2) ────────────────────────────────
         // `ws.protocol` is the Sec-WebSocket-Protocol subprotocol the SERVER
         // actually negotiated. Deepgram echoes back "token" when it accepted
@@ -416,17 +452,22 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
         );
         lastActivityRef.current = Date.now();
         if (watchdogRef.current) clearInterval(watchdogRef.current);
+        // Nothing from Deepgram for 15 s while streaming (it sends Results
+        // even in silence) → the link is stalled: close and reconnect
+        // instead of failing silently.
         watchdogRef.current = setInterval(() => {
-          if (Date.now() - lastActivityRef.current > SILENCE_TIMEOUT_MS) {
-            console.error("Deepgram watchdog triggered — no activity");
-            setState((prev) => ({
-              ...prev,
-              status: "error",
-              error: "Deepgram lane not reporting back",
-            }));
+          if (wsRef.current !== ws) return;
+          const idle = Date.now() - lastActivityRef.current;
+          if (idle > SILENCE_TIMEOUT_MS && !finishingRef.current) {
+            rec.log("ws.deepgram.stalled", { idleMs: idle });
             if (watchdogRef.current) {
               clearInterval(watchdogRef.current);
               watchdogRef.current = null;
+            }
+            try {
+              ws.close(4000, "stalled");
+            } catch {
+              // already closing
             }
           }
         }, 2000);
@@ -436,6 +477,7 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
       };
 
       ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
         rec.providerMessage("deepgram", event.data);
         try {
           const msg = JSON.parse(event.data as string);
@@ -492,6 +534,9 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
 
           const base = streamStartMsRef.current ?? 0;
           if (msg.is_final) {
+            // After a reconnect the resumed audio overlaps the last final
+            // word: finals that start before it ended are already in.
+            const after = lastFinalEndMsRef.current;
             // FINAL → disfluency detection → PERMANENT token (fluent too —
             // Deepgram is the PRIMARY transcript source).
             for (const w of words) {
@@ -513,6 +558,8 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
               const key = `${startMs}-${endMs}-${raw.toLowerCase()}`;
               if (seenFinalRef.current.has(key)) continue;
               seenFinalRef.current.add(key);
+              if (after != null && startMs < after - 30) continue;
+              lastFinalEndMsRef.current = Math.max(lastFinalEndMsRef.current ?? 0, endMs);
 
               // ── AUTHORITATIVE DEEPGRAM VERDICT (free-speech rule) ─────
               // The RAW token Deepgram returns IS Deepgram's own verdict on
@@ -651,111 +698,212 @@ export function useDeepgramWS(options?: UseDeepgramWSOptions) {
 
       ws.onerror = () => {
         rec.log("ws.deepgram.error");
-        setState((prev) => ({
-          ...prev,
-          status: "error",
-          error: "Deepgram WebSocket error",
-        }));
       };
 
       ws.onclose = (ev: CloseEvent) => {
         rec.log("ws.deepgram.close", { code: ev.code, reason: ev.reason, clean: ev.wasClean });
-        // Spec §3: log the close reason — distinguishes clean session end
-        // (1000) from a rejected handshake (1006 = no close frame, typically
-        // an HTTP-level auth/param rejection) and server-side closes.
-        console.info(
-          `[DG·WS] CLOSED code=${ev.code} reason="${ev.reason || ""}" ` +
-            `clean=${ev.wasClean}`
-        );
-        if (watchdogRef.current) {
-          clearInterval(watchdogRef.current);
-          watchdogRef.current = null;
-        }
-        if (speechSampleRef.current) {
-          clearInterval(speechSampleRef.current);
-          speechSampleRef.current = null;
-        }
+        // 1000 = clean end, 1006 = no close frame (typically an HTTP-level
+        // auth/param rejection), 1011 = Deepgram received no audio for ~10 s.
+        console.info(`[DG·WS] CLOSED code=${ev.code} reason="${ev.reason || ""}" clean=${ev.wasClean}`);
+        if (wsRef.current !== ws) return;
+        stopTimers();
         readyRef.current = false;
-        setState((prev) => ({ ...prev, status: "disconnected" }));
         wsRef.current = null;
+        if (!activeRef.current || finishingRef.current) {
+          resolveFinish();
+          setState((prev) => ({ ...prev, status: "disconnected" }));
+          return;
+        }
+        scheduleReconnectRef.current(`closed ${ev.code}${ev.reason ? ` ${ev.reason}` : ""}`);
       };
     } catch (err: any) {
       rec.log("ws.deepgram.connect-failed", { error: String(err?.message || err) });
-      setState((prev) => ({
-        ...prev,
-        status: "error",
-        error: err.message || "Unknown Deepgram error",
-      }));
-    }
-  }, [options, sampleSpeaking]);
-
-  // ── Send the SAME audio the Speechmatics socket receives ────────────
-  const sendAudio = useCallback((buffer: Float32Array) => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (!readyRef.current) return;
-    // Pin Deepgram's stream origin to the shared session clock on the FIRST
-    // audio buffer. Both providers consume the same PCM from the same
-    // instant, so Deepgram word times now live on the BOLO session timeline.
-    // The origin is captured on the PROVISIONAL axis and rebased onto the
-    // pinned axis when the session clock pins (onPin listener above) — so
-    // Deepgram words and acoustic events always share ONE timeline.
-    if (streamStartMsRef.current == null) {
-      const now = sessionClockNow();
-      streamStartMsRef.current = now != null ? now * 1000 : 0;
-      rec.log("deepgram.stream-origin", { sessionMs: streamStartMsRef.current });
-      // ── TRANSPORT FORMAT TRACE (spec §1 + §8) — ONE line per session:
-      // what is actually being transmitted (format, rate, channels, and a
-      // sanity amplitude of the first chunk so a dead/zeroed mic is visible).
-      let peak = 0;
-      for (let i = 0; i < buffer.length; i++) {
-        const a = Math.abs(buffer[i]);
-        if (a > peak) peak = a;
+      if (generation !== generationRef.current || !activeRef.current) return;
+      if (finishingRef.current) {
+        resolveFinish();
+        return;
       }
-      console.info(
-        `[DG·AUDIO] transmitted=PCM16 little-endian (linear16) | ` +
-          `sample_rate=${actualSampleRateRef.current ?? "?"} | channels=1 | ` +
-          `chunkBytes=${buffer.length * 2} | firstChunkPeak=${peak.toFixed(4)}`
-      );
+      if (!isRetryableConnectError(err)) {
+        // Sign-in needed or daily limit: say so; retrying won't help.
+        activeRef.current = false;
+        healthRef.current = IDLE_HEALTH;
+        setState((prev) => ({
+          ...prev,
+          status: "error",
+          error: err?.message || "Unknown Deepgram error",
+          health: IDLE_HEALTH,
+        }));
+        return;
+      }
+      scheduleReconnectRef.current(String(err?.message || err), err?.message);
     }
-    ws.send(toPcm16(buffer));
-    rec.sent("deepgram");
-  }, []);
+  }, [options, sampleSpeaking, drain, sendCloseStream, setHealth]);
 
-  // ── Disconnect ─────────────────────────────────────────────────────
+  // Reconnect after a drop, with backoff; gives up after a few attempts.
+  const scheduleReconnectRef = useRef<(why: string, userMessage?: string) => void>(() => {});
+  scheduleReconnectRef.current = (why: string, userMessage?: string) => {
+    attemptsRef.current += 1;
+    if (attemptsRef.current > MAX_RECONNECT_ATTEMPTS) {
+      rec.log("ws.deepgram.gave-up", { why });
+      // The session goes on without this lane; a new connect() may start one.
+      activeRef.current = false;
+      setHealth({ state: "lost", lagSec: backlogRef.current.unsentSec, reconnects: reconnectsRef.current });
+      setState((prev) => ({ ...prev, status: "error", error: userMessage || "Deepgram connection lost" }));
+      return;
+    }
+    reconnectsRef.current += 1;
+    const delay = reconnectDelayMs(attemptsRef.current);
+    rec.log("ws.deepgram.reconnect", { attempt: attemptsRef.current, delayMs: delay, why });
+    setHealth({ state: "reconnecting", lagSec: backlogRef.current.unsentSec, reconnects: reconnectsRef.current });
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      if (activeRef.current && !finishingRef.current) void openSocket(true);
+    }, delay);
+  };
+
+  // ── Connect (guarded: no-op if a session is already running) ──────────
+  const connect = useCallback(async () => {
+    if (activeRef.current) {
+      console.warn("Deepgram already connected — skipping duplicate session");
+      return;
+    }
+    activeRef.current = true;
+    finishingRef.current = false;
+    attemptsRef.current = 0;
+    reconnectsRef.current = 0;
+    lastFinalEndMsRef.current = null;
+    prevStreamStartRef.current = null;
+    streamStartMsRef.current = null;
+    backlogRef.current.reset();
+    finalsRef.current = [];
+    seenFinalRef.current = new Set();
+    detectorRef.current?.reset();
+    speakingRef.current = false;
+    rec.log("ws.deepgram.connect");
+    healthRef.current = { state: "connecting", lagSec: 0, reconnects: 0 };
+    setState({
+      status: "connecting",
+      error: null,
+      finals: [],
+      interimWords: [],
+      interimText: "",
+      health: healthRef.current,
+    });
+    await openSocket(false);
+  }, [openSocket]);
+
+  // ── Audio in: keep it, send it once the socket is open ───────────────
+  // The SAME audio the Speechmatics lane receives, with its sample position
+  // on the session audio clock.
+  const sendAudio = useCallback(
+    (buffer: Float32Array, startSample?: number) => {
+      if (!activeRef.current || finishingRef.current) return;
+      backlogRef.current.push(buffer, startSample);
+      drain();
+      const ws = wsRef.current;
+      const b = backlogRef.current;
+      const lag = b.unsentSec + (ws ? socketLagSec(ws.bufferedAmount, 2, b.sampleRate) : 0);
+      const h = healthRef.current;
+      if (h.state === "live" || h.state === "slow") {
+        setHealth({ state: streamingState(lag), lagSec: lag, reconnects: reconnectsRef.current });
+      } else if (h.state === "connecting" || h.state === "reconnecting") {
+        setHealth({ ...h, lagSec: lag });
+      }
+    },
+    [drain, setHealth]
+  );
+
+  /**
+   * Stop was pressed: send everything still buffered, then CloseStream, and
+   * wait for Deepgram's last finals (it closes the socket when done).
+   * Resolves at the latest after `timeoutMs` (+ up to 8 s while the upload
+   * is behind).
+   */
+  const finish = useCallback(
+    (timeoutMs = 4000): Promise<void> => {
+      if (!activeRef.current) return Promise.resolve();
+      finishingRef.current = true;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      const lag = healthRef.current.lagSec;
+      setHealth({ state: "finishing", lagSec: lag, reconnects: reconnectsRef.current });
+      return new Promise<void>((resolve) => {
+        const wait = timeoutMs + Math.min(8000, Math.round(lag * 1000));
+        const timer = setTimeout(() => {
+          rec.log("ws.deepgram.finish-timeout", { waitMs: wait });
+          finishDoneRef.current = null;
+          resolve();
+        }, wait);
+        finishDoneRef.current = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        if (!wsRef.current) {
+          resolveFinish();
+          return;
+        }
+        // Open now → CloseStream; still connecting → sent on open.
+        sendCloseStream();
+      }).finally(() => {
+        activeRef.current = false;
+        const ws = wsRef.current;
+        wsRef.current = null;
+        stopTimers();
+        if (ws) {
+          try {
+            ws.close(INTENTIONAL_CLOSE, "Session ended");
+          } catch {
+            // already closed
+          }
+        }
+        readyRef.current = false;
+        healthRef.current = IDLE_HEALTH;
+        setState((prev) => ({ ...prev, status: "idle", health: IDLE_HEALTH }));
+      });
+    },
+    [sendCloseStream, setHealth]
+  );
+
+  // ── Disconnect now ───────────────────────────────────────────────────
   const disconnect = useCallback(() => {
     rec.log("ws.deepgram.disconnect");
-    if (watchdogRef.current) {
-      clearInterval(watchdogRef.current);
-      watchdogRef.current = null;
+    activeRef.current = false;
+    generationRef.current += 1;
+    stopTimers();
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
     }
-    if (speechSampleRef.current) {
-      clearInterval(speechSampleRef.current);
-      speechSampleRef.current = null;
-    }
-    if (wsRef.current) {
-      wsRef.current.close(1000, "Session ended");
-      wsRef.current = null;
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
+      try {
+        ws.close(INTENTIONAL_CLOSE, "Session ended");
+      } catch {
+        // already closed
+      }
     }
     readyRef.current = false;
-    setState((prev) => ({ ...prev, status: "idle" }));
+    resolveFinish();
+    healthRef.current = IDLE_HEALTH;
+    setState((prev) => ({ ...prev, status: "idle", health: IDLE_HEALTH }));
   }, []);
 
   useEffect(() => {
     return () => {
-      if (watchdogRef.current) {
-        clearInterval(watchdogRef.current);
-        watchdogRef.current = null;
-      }
-      if (speechSampleRef.current) {
-        clearInterval(speechSampleRef.current);
-        speechSampleRef.current = null;
-      }
+      activeRef.current = false;
+      generationRef.current += 1;
+      stopTimers();
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (wsRef.current) {
-        wsRef.current.close(1000, "Component unmount");
+        wsRef.current.close(INTENTIONAL_CLOSE, "Component unmount");
+        wsRef.current = null;
       }
     };
   }, []);
 
-  return { ...state, connect, sendAudio, disconnect };
+  return { ...state, connect, sendAudio, disconnect, finish };
 }
