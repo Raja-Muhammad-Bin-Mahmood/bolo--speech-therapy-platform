@@ -44,15 +44,16 @@ const moments = appMoments(appLines, appTiming);
 
 const f = (x: number | null | undefined, d = 2) => (x == null ? "—" : x.toFixed(d));
 console.log(`Recording ${id} (${meta.mode}, ${f(meta.durationSec, 1)} s)${run ? ` · app output from replay ${run}` : ""}`);
-const sm0 = timing.providerT0.speechmatics;
-const dg0 = timing.providerT0.deepgram;
+// Timing of the app run being judged: the original session, or a replay run.
+const sm0 = appTiming.providerT0.speechmatics;
+const dg0 = appTiming.providerT0.deepgram;
+const smOffsetMs = sm0 != null && appTiming.pinAudio != null ? Math.round((appTiming.pinAudio - sm0) * 1000) : null;
+const dgOffsetMs = dg0 != null && appTiming.appDeepgramT0 != null ? Math.round((appTiming.appDeepgramT0 - dg0) * 1000) : null;
 console.log(
-  `  provider audio starts: Speechmatics ${f(sm0)} s, Deepgram ${f(dg0)} s (audio before that was never sent) · app clock pin ${f(timing.pinAudio)} s`
+  `  provider audio starts: Speechmatics ${f(sm0)} s, Deepgram ${f(dg0)} s (audio before that was never sent) · app clock pin ${f(appTiming.pinAudio)} s`
 );
 console.log(
-  `  app placement error: Speechmatics words ${sm0 != null && timing.pinAudio != null ? `${Math.round((timing.pinAudio - sm0) * 1000)} ms` : "—"}, Deepgram words ${
-    dg0 != null && timing.appDeepgramT0 != null ? `${Math.round((timing.appDeepgramT0 - dg0) * 1000)} ms` : "—"
-  } (negative = drawn early)`
+  `  app placement error: Speechmatics words ${smOffsetMs != null ? `${smOffsetMs} ms` : "—"}, Deepgram words ${dgOffsetMs != null ? `${dgOffsetMs} ms` : "—"} (negative = drawn early)`
 );
 console.log(`  heard: Deepgram ${pw.deepgram.length} words, Speechmatics ${pw.speechmatics.length} words`);
 
@@ -74,10 +75,11 @@ for (const p of ["deepgram", "speechmatics"] as const) {
   else if (share < 0.75) problems.push(`${p} missed the first ${f(sent / timing.sr, 1)} s`);
 }
 const lags: number[] = [];
-if (dg0 != null)
+const dg0Orig = timing.providerT0.deepgram;
+if (dg0Orig != null)
   for (const l of lines) {
     const ws = l.k === "ws.deepgram.msg" && l.m?.is_final ? l.m.channel?.alternatives?.[0]?.words : null;
-    if (ws?.length) lags.push(l.a / timing.sr - (dg0 + ws.at(-1).end));
+    if (ws?.length) lags.push(l.a / timing.sr - (dg0Orig + ws.at(-1).end));
   }
 lags.sort((a, b) => a - b);
 const lagMed = lags.length ? lags[Math.floor(lags.length / 2)] : null;
@@ -123,4 +125,26 @@ if (existsSync(labelsPath)) {
     console.log(`  hit  ${h.expected.type} ${f(h.expected.start)}–${f(h.expected.end)} s by ${h.by.map((m) => `${m.source}:${m.raw}${m.word ? `("${m.word}")` : ""}`).join(" + ")}${h.placement === "wrong-word" ? "  ← wrong word" : ""}`);
   for (const m of r.misses) console.log(`  miss ${m.type} ${f(m.start)}–${f(m.end)} s${m.word != null ? ` on "${labels.words[m.word]?.text}"` : " (gap)"}`);
   for (const m of r.falseAlarms) console.log(`  FA   ${m.source}:${m.raw} ${f(m.start)}–${f(m.end)} s${m.word ? ` on "${m.word}"` : ""}`);
+  // One machine-readable line for before → after tables (scripts/compareRuns.mjs).
+  console.log(
+    "JSON " +
+      JSON.stringify({
+        id,
+        run: run ?? null,
+        test: name,
+        invalid,
+        expected,
+        found: r.hits.length,
+        right,
+        falseAlarms: r.falseAlarms.length,
+        falseAlarmsByType: Object.fromEntries(Object.entries(r.falseAlarms.reduce<Record<string, number>>((a, m) => ((a[m.raw] = (a[m.raw] ?? 0) + 1), a), {}))),
+        pauseChips: r.pauseChips.length,
+        maxMarkers: r.maxMarkersPerMoment,
+        startLostSec: Math.max(sm0 ?? 0, dg0 ?? 0),
+        smStartSec: sm0,
+        dgStartSec: dg0,
+        smOffsetMs,
+        dgOffsetMs,
+      })
+  );
 }

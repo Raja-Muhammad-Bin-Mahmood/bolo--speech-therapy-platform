@@ -46,6 +46,7 @@ const id = args[0];
 const runIdx = args.indexOf("--run");
 const run = runIdx >= 0 ? args[runIdx + 1] : `run-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`;
 const headed = args.includes("--headed");
+const verbose = args.includes("--verbose");
 const dir = join(recRoot, id);
 if (!existsSync(join(dir, "meta.json"))) {
   console.error(`No recording at recordings/${id}`);
@@ -74,7 +75,11 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const logs = [];
 page.on("console", (m) => {
   const t = m.text();
-  if (/BOLO·(rec|replay)|error/i.test(t)) logs.push(t);
+  if (verbose || /BOLO·(rec|replay)|error/i.test(t)) logs.push(`${m.type()}: ${t}`);
+});
+page.on("pageerror", (e) => logs.push(`pageerror: ${e.message}`));
+page.on("requestfailed", (r) => {
+  if (verbose) logs.push(`requestfailed: ${r.url()} ${r.failure()?.errorText ?? ""}`);
 });
 const url = `${BASE}${route}?debug=1&replay=${encodeURIComponent(id)}&run=${encodeURIComponent(run)}`;
 console.log(`Replaying ${id} (${meta.mode}, ${meta.durationSec}s) → replays/${run}`);
@@ -86,7 +91,8 @@ const deadline = Date.now() + (meta.durationSec + 60) * 1000;
 while (!existsSync(outMeta)) {
   if (Date.now() > deadline) {
     console.error("Timed out waiting for the replay run to be saved.");
-    console.error(logs.slice(-20).join("\n"));
+    console.error(logs.slice(verbose ? -80 : -20).join("\n"));
+    if (verbose) await page.screenshot({ path: join(dir, "replays", `${run}-timeout.png`) }).catch(() => {});
     await browser.close();
     process.exit(1);
   }
