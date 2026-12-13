@@ -5,6 +5,7 @@
  */
 import { useEffect, useMemo } from "react";
 import * as rec from "./recorder";
+import { momentsFromSession } from "../sessionMoments";
 
 export function useRecTap<T>(name: string, list: readonly T[] | null | undefined, key: (item: T, i: number) => string): void {
   useEffect(() => {
@@ -25,9 +26,9 @@ export function useRecPipelineTaps(p: {
   acoustic?: readonly { type: string; startTime: number; source?: string }[];
   sensor?: readonly { type: string; startTime: number; source?: string }[];
   merged?: readonly { type: string; startTime: number; source?: string }[];
-  tokens?: readonly { id: string }[];
+  tokens?: readonly { id: string; word: string; startTimeMs: number; endTimeMs: number; source?: string }[];
   wordTags?: Map<string, unknown>;
-  pauses?: readonly { id: string }[];
+  pauses?: readonly { id: string; type: string; startTime: number; endTime: number; shouldColor?: boolean }[];
   recovered?: readonly unknown[];
 }): void {
   useRecTap("dsp.acoustic", p.acoustic, eventKey);
@@ -38,6 +39,23 @@ export function useRecPipelineTaps(p: {
   useRecTap("wordTags", tagList, (e) => e[0]);
   useRecTap("pauses", p.pauses, (x) => x.id);
   useRecTap("recovered", p.recovered, (_x, i) => String(i));
+  // The live moment list (same builder as the review): its ids must survive
+  // into the review payload — check:rec compares them.
+  const live = rec.isRecording();
+  const moments = useMemo(
+    () =>
+      live && p.tokens
+        ? momentsFromSession({
+            tokens: p.tokens as any,
+            wordTags: tagList as [string, string][] | undefined,
+            dspEvents: (p.merged ?? []) as any,
+            pauseEvents: p.pauses as any,
+          })
+        : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [live, p.tokens, tagList, p.merged, p.pauses]
+  );
+  useRecTap("moments", moments, (m) => m.id);
 }
 
 function useMemoEntries(m: Map<string, unknown> | undefined): [string, unknown][] | undefined {

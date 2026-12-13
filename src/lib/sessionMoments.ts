@@ -1,0 +1,298 @@
+/**
+ * BOLO — one moment, one event (Phase 2 foundation).
+ *
+ * Several lanes can report the same moment: a DSP block, a block tag on the
+ * Speechmatics word, a Deepgram token tag, a pause chip. Phase 1 found up to
+ * four markers on one moment, events between words drawn on a word, and
+ * repetition runs ("we we we we") marked once per word. This module turns
+ * everything the review can show into ONE canonical list:
+ *
+ * - **Anchors.** A moment sits either ON a word or in the GAP after a word.
+ *   Pauses are always gaps. A block is a gap unless at least half of it lies
+ *   inside one word: a block is silence or tension before a word, not the
+ *   word. Word-level events (fillers, repetitions, prolongations) sit on the
+ *   word they overlap; with no real overlap they fall back to the gap.
+ * - **Merging.** Everything of one category on the same anchor is one moment,
+ *   with every contributing lane listed in `sources`. A repetition run of
+ *   the same word (adjacent words, same text) is one moment on its first word.
+ * - **Stable ids.** The id is built from the category and the anchor
+ *   (`<category>:w<wordStartMs>` or `<category>:g<prevWordStartMs|^>`), so
+ *   the same moment gets the same id in the live view and in the review,
+ *   which both use the same final words. A gap is named by the word before
+ *   it, so a word arriving after the gap doesn't change the id.
+ *
+ * Detected moments stay suggestions until the user confirms them.
+ */
+
+export type MomentCategory =
+  | "interjection"
+  | "block"
+  | "sound_repetition"
+  | "word_repetition"
+  | "prolongation"
+  | "revision"
+  | "pause"
+  | "fragment"
+  | "other";
+
+/** Every raw lane type → one category (shared with the debug evaluator). */
+export function momentCategory(raw: string): MomentCategory {
+  switch (raw) {
+    case "filler":
+    case "interjection":
+      return "interjection";
+    case "block":
+    case "silent_block":
+    case "tonic_block":
+      return "block";
+    case "repetition":
+    case "stutter":
+    case "sound_repetition":
+      return "sound_repetition";
+    case "word_repetition":
+    case "phrase_repetition":
+      return "word_repetition";
+    case "prolongation":
+    case "stammer":
+      return "prolongation";
+    case "revision":
+      return "revision";
+    case "pause":
+    case "hesitation":
+    case "hesitation_sequence":
+    case "natural":
+    case "thinking":
+    case "awkward":
+    case "severe":
+      return "pause";
+    case "fragment":
+      return "fragment";
+    default:
+      return "other";
+  }
+}
+
+export type MomentLane = "dsp" | "tag" | "token" | "pause";
+
+/** One raw report from one lane (times in seconds, session clock). */
+export interface MomentSource {
+  lane: MomentLane;
+  type: string;
+  start: number;
+  end: number;
+  /** Start (ms) of the word the lane put it on, if any. */
+  wordStartMs?: number;
+}
+
+/** A word the transcript shows (times in seconds, session clock). */
+export interface MomentWord {
+  text: string;
+  start: number;
+  end: number;
+  /** Which provider transcribed it (deepgram / speechmatics), if known. */
+  provider?: string;
+}
+
+export interface SessionMoment {
+  id: string;
+  category: MomentCategory;
+  anchor: "word" | "gap";
+  /** Word index (into the words given) for a word anchor. */
+  wordIndex?: number;
+  word?: string;
+  /** Word anchor: the word's own times (seconds). */
+  wordStart?: number;
+  wordEnd?: number;
+  /** Gap anchor: index of the word before the gap (-1 = before the first word). */
+  afterIndex?: number;
+  start: number;
+  end: number;
+  sources: MomentSource[];
+}
+
+/** At least this share of a block inside one word puts it on that word. */
+const BLOCK_ON_WORD_SHARE = 0.5;
+/** Word-level events need this share of the event inside the word. */
+const WORD_MIN_SHARE = 0.15;
+
+function overlapShare(s: { start: number; end: number }, w: MomentWord): number {
+  const dur = s.end - s.start;
+  const inter = Math.min(s.end, w.end) - Math.max(s.start, w.start);
+  if (inter <= 0) return 0;
+  return dur > 0 ? inter / dur : 1;
+}
+
+function norm(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9']/g, "");
+}
+
+function wordKey(w: MomentWord): string {
+  return String(Math.round(w.start * 1000));
+}
+
+/** Index of the last word that starts before `t` (-1 if none). */
+function wordBefore(words: MomentWord[], t: number): number {
+  let idx = -1;
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].start < t) idx = i;
+    else break;
+  }
+  return idx;
+}
+
+function bestWord(words: MomentWord[], s: MomentSource): { idx: number; share: number } {
+  // A lane that names its word wins (token and tag lanes do).
+  if (s.wordStartMs != null) {
+    const idx = words.findIndex((w) => Math.round(w.start * 1000) === s.wordStartMs);
+    if (idx >= 0) return { idx, share: 1 };
+  }
+  let idx = -1;
+  let share = 0;
+  for (let i = 0; i < words.length; i++) {
+    const r = overlapShare(s, words[i]);
+    if (r > share) {
+      share = r;
+      idx = i;
+    }
+  }
+  return { idx, share };
+}
+
+export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly MomentSource[]): SessionMoment[] {
+  const words = [...wordsIn].filter((w) => norm(w.text) !== "").sort((a, b) => a.start - b.start);
+  const byId = new Map<string, SessionMoment>();
+
+  for (const s of sourcesIn) {
+    const category = momentCategory(s.type);
+    if (category === "other") continue;
+    let wordIdx: number | null = null;
+    if (category !== "pause") {
+      const { idx, share } = bestWord(words, s);
+      const need = category === "block" && s.wordStartMs == null ? BLOCK_ON_WORD_SHARE : WORD_MIN_SHARE;
+      if (idx >= 0 && share >= need) wordIdx = idx;
+    }
+    let id: string;
+    let m: Partial<SessionMoment>;
+    if (wordIdx != null) {
+      id = `${category}:w${wordKey(words[wordIdx])}`;
+      const w = words[wordIdx];
+      m = { anchor: "word", wordIndex: wordIdx, word: w.text, wordStart: w.start, wordEnd: w.end };
+    } else {
+      const after = wordBefore(words, (s.start + s.end) / 2);
+      id = `${category}:g${after >= 0 ? wordKey(words[after]) : "^"}`;
+      m = { anchor: "gap", afterIndex: after };
+    }
+    const prev = byId.get(id);
+    if (prev) {
+      prev.sources.push(s);
+      prev.start = Math.min(prev.start, s.start);
+      prev.end = Math.max(prev.end, s.end);
+    } else {
+      byId.set(id, { id, category, start: s.start, end: s.end, sources: [s], ...m } as SessionMoment);
+    }
+  }
+
+  // Repetition runs: "we we we we" on adjacent words is one moment. And
+  // one filler heard by BOTH providers, drawn as two neighbouring words
+  // ("Um" from Speechmatics, "um" from Deepgram 0.7 s later), is one moment.
+  const out = [...byId.values()].sort((a, b) => a.start - b.start);
+  const merged: SessionMoment[] = [];
+  // Compare with the last moment of the SAME category: a gap moment of
+  // another kind (a pause, a block) between the two words doesn't split it.
+  const lastOf = new Map<MomentCategory, SessionMoment>();
+  for (const m of out) {
+    const last = lastOf.get(m.category);
+    const runEnd = last?.wordIndex != null ? lastRunIndex(last) : null;
+    const sameRun =
+      last != null &&
+      m.anchor === "word" &&
+      last.anchor === "word" &&
+      m.category === last.category &&
+      runEnd != null &&
+      m.wordIndex === runEnd + 1 &&
+      norm(words[m.wordIndex!].text) === norm(words[last.wordIndex!].text);
+    const repetitionRun = sameRun && (m.category === "word_repetition" || m.category === "sound_repetition");
+    const fillerEcho =
+      sameRun &&
+      m.category === "interjection" &&
+      words[m.wordIndex!].provider != null &&
+      words[last!.wordIndex!].provider != null &&
+      words[m.wordIndex!].provider !== words[last!.wordIndex!].provider;
+    if (last && (repetitionRun || fillerEcho)) {
+      last.sources.push(...m.sources);
+      last.start = Math.min(last.start, m.start);
+      last.end = Math.max(last.end, m.end);
+      last.wordEnd = Math.max(last.wordEnd ?? m.wordEnd!, m.wordEnd!);
+      runIndex.set(last, m.wordIndex!);
+      continue;
+    }
+    merged.push(m);
+    lastOf.set(m.category, m);
+  }
+  return merged.sort((a, b) => a.start - b.start);
+}
+
+// Highest word index absorbed into a run moment (kept off the public shape).
+const runIndex = new WeakMap<SessionMoment, number>();
+function lastRunIndex(m: SessionMoment): number | null {
+  return runIndex.get(m) ?? m.wordIndex ?? null;
+}
+
+// ─── Adapter: what the live view / review actually show ───────────────────
+
+interface TokenLike {
+  word: string;
+  startTimeMs: number;
+  endTimeMs: number;
+  source?: string;
+  isDisfluency?: boolean;
+  disfluency?: { type: string } | null;
+  disfluencyType?: string;
+}
+interface TimedEvent {
+  type: string;
+  startTime: number;
+  endTime: number;
+}
+interface PauseLike extends TimedEvent {
+  shouldColor?: boolean;
+}
+
+/**
+ * Moments from the session's shown transcript: the token array, the
+ * Speechmatics word tags (only those on a shown Speechmatics word), the
+ * merged DSP events and the coloured pause chips.
+ */
+export function momentsFromSession(p: {
+  tokens: readonly TokenLike[];
+  hiddenKeys?: readonly string[] | ReadonlySet<string>;
+  wordTags?: Iterable<[string, string]>;
+  dspEvents?: readonly TimedEvent[];
+  pauseEvents?: readonly PauseLike[];
+}): SessionMoment[] {
+  const hidden = p.hiddenKeys instanceof Set ? p.hiddenKeys : new Set(p.hiddenKeys ?? []);
+  const shown = p.tokens.filter(
+    (t) => !(t.source === "speechmatics" && hidden.has(`${t.startTimeMs}-${t.endTimeMs}`))
+  );
+  const words: MomentWord[] = shown.map((t) => ({ text: t.word, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, provider: t.source }));
+  const sources: MomentSource[] = [];
+  const smShown = new Set(shown.filter((t) => t.source === "speechmatics").map((t) => `${t.startTimeMs}-${t.endTimeMs}`));
+  for (const t of shown) {
+    const type = t.disfluency?.type ?? (t.isDisfluency ? t.disfluencyType : undefined);
+    if (type) sources.push({ lane: "token", type, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, wordStartMs: Math.round(t.startTimeMs) });
+  }
+  for (const [key, tag] of p.wordTags ?? []) {
+    if (!smShown.has(key)) continue; // a tag on a word the transcript doesn't show isn't on screen
+    const [s, e] = key.split("-").map(Number);
+    if (!Number.isFinite(s)) continue;
+    // Blocks are never word tags: they become gap moments via the DSP lane.
+    if (momentCategory(tag) === "block") continue;
+    sources.push({ lane: "tag", type: tag, start: s / 1000, end: (Number.isFinite(e) ? e : s) / 1000, wordStartMs: Math.round(s) });
+  }
+  for (const e of p.dspEvents ?? []) sources.push({ lane: "dsp", type: e.type, start: e.startTime, end: e.endTime });
+  for (const pe of p.pauseEvents ?? []) {
+    if (pe.shouldColor === false) continue;
+    sources.push({ lane: "pause", type: pe.type, start: pe.startTime, end: pe.endTime });
+  }
+  return buildMoments(words, sources);
+}

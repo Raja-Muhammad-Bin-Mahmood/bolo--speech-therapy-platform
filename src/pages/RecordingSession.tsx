@@ -77,6 +77,7 @@ import {
 import { trackSessionSave } from "../lib/sessionSaveStatus";
 import * as rec from "../lib/debug/recorder";
 import { transcriptionStatusText, waitForFinals } from "../lib/finishLanes";
+import { momentsFromSession } from "../lib/sessionMoments";
 import { useRecPipelineTaps } from "../lib/debug/useRecorderTaps";
 
 type Phase = "topic" | "recording" | "processing";
@@ -732,6 +733,15 @@ export default function RecordingSession() {
           sensorEvents,
           // ── Recovery annotations (Stage 3) for the annotated review ──
           recoveredAnnotations: recoverySnapshot,
+          // ── ONE MOMENT = ONE EVENT (Phase 2): every lane's report merged
+          // per word or per gap, ids matching the live view (sessionMoments) ──
+          moments: momentsFromSession({
+            tokens: finalTokens,
+            hiddenKeys: finalHiddenKeys,
+            wordTags: wordTags.entries(),
+            dspEvents: allAcoustic,
+            pauseEvents,
+          }),
           // ── AFTER-SESSION TRANSCRIPT (single source of truth) ──
           // The SAVED live transcript token array — the after-session screen
           // renders THIS, never a newly generated transcript.

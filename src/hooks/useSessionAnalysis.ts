@@ -209,6 +209,9 @@ export function buildTimeline(
 
       if (!isFillerWord) {
         for (const ae of acousticEvents) {
+          // A block is silence or tension BETWEEN words (Phase 2): it stays a
+          // gap event and never turns the word after it into a "block" word.
+          if (ae.type === "block") continue;
           if (overlaps(w.startTime, w.endTime, ae.startTime, ae.endTime)) {
             // No Speechmatics confidence factor — only temporal + acoustic + duration
             const f = fuseEvidence(

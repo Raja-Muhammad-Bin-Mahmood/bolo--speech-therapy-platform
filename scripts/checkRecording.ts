@@ -14,7 +14,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appTokens, parseLines, providerWords, recTiming, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
-import { appMoments, countBy, evaluateLabels, normWord, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
+import { appMoments, countBy, evaluateLabels, liveMomentIds, normWord, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
 import { testScript } from "../src/lib/debug/testScripts";
 
 const root = process.cwd();
@@ -142,6 +142,16 @@ if (scriptId) {
   }
 }
 
+// Stable ids (Phase 2): how many moments the live view showed at Stop kept
+// their id in the review.
+const liveIds = liveMomentIds(appLines);
+const reviewIds = new Set(moments.map((m) => m.id).filter((x): x is string => !!x));
+const idsKept = liveIds && reviewIds.size > 0 ? { live: liveIds.size, kept: [...liveIds].filter((x) => reviewIds.has(x)).length } : null;
+if (idsKept) {
+  const lost = [...liveIds!].filter((x) => !reviewIds.has(x));
+  console.log(`  moment ids: ${idsKept.kept}/${idsKept.live} live moments kept their id in the review${lost.length ? ` (changed: ${lost.join(", ")})` : ""}`);
+}
+
 if (existsSync(labelsPath)) {
   const labels = JSON.parse(readFileSync(labelsPath, "utf8")) as Labels;
   const r = evaluateLabels(labels, moments, pw.deepgram.length || pw.speechmatics.length);
@@ -152,7 +162,7 @@ if (existsSync(labelsPath)) {
   console.log("");
   console.log(
     `RESULT ${name}: ${invalid ? "INVALID (re-record)" : pass ? "PASS" : "FAIL"} — found ${r.hits.length}/${expected} expected (${right} on the right word/gap), ` +
-      `${r.falseAlarms.length} false alarms (${countBy(r.falseAlarms, (m) => m.raw)}), ${r.pauseChips.length} pause chips, ` +
+      `${r.falseAlarms.length} false alarms (${countBy(r.falseAlarms, (m) => m.category)}), ${r.pauseChips.length} pause chips, ` +
       `up to ${r.maxMarkersPerMoment} markers on one moment`
   );
   for (const h of r.hits)
@@ -171,7 +181,9 @@ if (existsSync(labelsPath)) {
         found: r.hits.length,
         right,
         falseAlarms: r.falseAlarms.length,
-        falseAlarmsByType: Object.fromEntries(Object.entries(r.falseAlarms.reduce<Record<string, number>>((a, m) => ((a[m.raw] = (a[m.raw] ?? 0) + 1), a), {}))),
+        falseAlarmsByType: r.falseAlarms.reduce<Record<string, number>>((a, m) => ((a[m.category] = (a[m.category] ?? 0) + 1), a), {}),
+        idsKept: idsKept?.kept ?? null,
+        idsLive: idsKept?.live ?? null,
         pauseChips: r.pauseChips.length,
         maxMarkers: r.maxMarkersPerMoment,
         startLostSec: Math.max(sm0 ?? 0, dg0 ?? 0),

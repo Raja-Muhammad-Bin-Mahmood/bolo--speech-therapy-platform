@@ -534,7 +534,9 @@ export class DeepgramDisfluencyDetector {
     // Acoustic/DSP corroboration: Deepgram already normalized the phonetic
     // spelling away ("ssssslap" → "slap") — the BOLO acoustic lane carries
     // the evidence the lexical string no longer does.
-    if (!disfluency && ctx?.acousticEvidence) {
+    // A DSP block is a gap event, never a property of the word it touches
+    // (Phase 2): only sound-level evidence corroborates a token.
+    if (!disfluency && ctx?.acousticEvidence && ctx.acousticEvidence !== "block") {
       evaluated.push(ctx.acousticEvidence);
       disfluency = this.tag(ctx.acousticEvidence);
       rule = ctx.acousticEvidence;

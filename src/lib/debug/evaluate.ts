@@ -14,6 +14,7 @@ import { mergeAcousticEvents } from "../mergeAcousticEvents";
 import type { AcousticEvent } from "../../hooks/useAcousticAnalysis";
 import { reviewPayload, type LabelEvent, type LabelType, type LabelWord, type Labels, type ProvWord, type RecLine, type RecTiming } from "./recordingModel";
 import type { TestScript } from "./testScripts";
+import type { SessionMoment } from "../sessionMoments";
 
 export type Category = LabelType | "fragment" | "other";
 
@@ -60,6 +61,25 @@ export interface AppMoment {
   start: number;
   end: number;
   word?: string;
+  /** Stable moment id (Phase 2 payloads). */
+  id?: string;
+}
+
+/**
+ * Ids of the moments the live view showed once the last finals were in
+ * (the `finals.waited` line, just before the review is built; the page
+ * resets its lists after that).
+ */
+export function liveMomentIds(lines: RecLine[]): Set<string> | null {
+  let state: Set<string> | null = null;
+  for (const l of lines) {
+    if (l.k === "finals.waited" || l.k === "review") break;
+    if (l.k !== "tap.moments") continue;
+    state ??= new Set();
+    for (const c of l.changed ?? []) state.add(String(c.key));
+    for (const r of l.removed ?? []) state.delete(String(r));
+  }
+  return state;
 }
 
 export function appMoments(lines: RecLine[], timing: RecTiming): AppMoment[] {
@@ -68,6 +88,18 @@ export function appMoments(lines: RecLine[], timing: RecTiming): AppMoment[] {
   if (!p) return [];
   const off = timing.sessionToAudio ?? 0;
   const out: AppMoment[] = [];
+  // Since Phase 2 the review carries one merged moment per event
+  // (lib/sessionMoments): count those. Older runs: every lane's marker.
+  if (Array.isArray(p.moments)) {
+    for (const m of p.moments as SessionMoment[]) {
+      const raw = [...new Set(m.sources.map((s) => `${s.lane}:${s.type}`))].join("+");
+      if (m.anchor === "word")
+        out.push({ source: "token", raw, category: m.category as Category, start: (m.wordStart ?? m.start) + off, end: (m.wordEnd ?? m.end) + off, word: m.word, id: m.id });
+      else
+        out.push({ source: m.category === "pause" ? "pause" : "dsp", raw, category: m.category as Category, start: m.start + off, end: m.end + off, id: m.id });
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
   const merged = mergeAcousticEvents((p.acousticEvents ?? []) as AcousticEvent[], (p.sensorEvents ?? []) as AcousticEvent[]);
   for (const e of merged) {
     out.push({ source: "dsp", raw: e.type, category: categoryOf(e.type), start: e.startTime + off, end: e.endTime + off });

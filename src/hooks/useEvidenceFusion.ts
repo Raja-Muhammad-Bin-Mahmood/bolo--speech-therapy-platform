@@ -140,6 +140,8 @@ export function buildVisibleTags(
       // Strongest visible event ATTRIBUTED to this word (pre-onset window).
       let best: ScoredEvent | null = null;
       for (const s of visible) {
+        // Blocks are gaps between words, never a word tag (Phase 2).
+        if (s.event.type === "block") continue;
         const idx = attributedWordIndex(s.event, wordList);
         if (idx < 0) continue;
         if (Math.abs(wordList[idx].startTime - ww.startTime) > 0.001) continue;

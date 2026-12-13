@@ -24,6 +24,7 @@ import type { TranscriptToken } from "./transcriptTokens";
 import type { SessionDisfluency } from "./sessionDisfluencies";
 import type { SessionMarker } from "./manualAnnotations";
 import type { PaceReport } from "./paceEngine";
+import { momentsFromSession } from "./sessionMoments";
 
 export type AnalysisMode = "free" | "script" | "closer";
 
@@ -171,6 +172,15 @@ export function buildAnalysisPayload(opts: AnalysisPayloadOptions) {
     sensorEvents,
     // ── Recovery annotations (Stage 3) for the annotated review ──
     recoveredAnnotations,
+    // ── ONE MOMENT = ONE EVENT (Phase 2): every lane's report merged per
+    // word or per gap, with ids that match the live view (sessionMoments) ──
+    moments: momentsFromSession({
+      tokens: finalTokens,
+      hiddenKeys: finalHiddenKeys,
+      wordTags: wordTags.entries(),
+      dspEvents: allAcoustic,
+      pauseEvents,
+    }),
     // ── AFTER-SESSION TRANSCRIPT (single source of truth) ──
     transcriptTokens: finalTokens,
     transcriptHiddenKeys: finalHiddenKeys,
