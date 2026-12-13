@@ -5,7 +5,7 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Test sc
 ## Status
 - **Phase 1: done** (2026-12-13). The Closer recording (e) is deferred by the user.
 - **Phase 2: done** (2026-12-13). Waiting for the user's go-ahead for Phase 3.
-- **Phase 3: in progress** (2026-12-13). Step 1 tooling done, the user is labelling; step 2 research written (`docs/detection-research.md`); STOPPED for the user's choice of detection option (1 free signals / 2 + phoneme pass in the browser, recommended / 3 + phoneme pass on a backend). Nothing that costs money has been built.
+- **Phase 3: in progress** (2026-12-13). Step 1 tooling done, the user is labelling; step 2 research written (`docs/detection-research.md`); Options 2/3 on hold (user, 2026-12-13): verbatim bake-off first (below). Waiting for the user's keys and "yes" to run it.
 
 ## Tools (Phase 1)
 - **Recorder** (`src/lib/debug/recorder.ts`): dev server + `?debug=1` only. Per session it writes `recordings/<id>/` (gitignored; loopback-only endpoint in `vite/recordingsPlugin.ts`):
@@ -142,6 +142,14 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - `--reseed` was used on `11-10-41` and `11-12-10` (their T2/T4 pre-fills described the wrong passage; no user edits). Backups of every labels.json before the scan: `%TEMP%\claude-labels-backup`.
 - First scan: 57 candidates over 14 recordings. `npm run -s measure:candidates` gives precision per signal, type kept, and scanner recall (hand-added stammers = misses).
 - Regression (`test:recordings`) uses a fixed list of 5 ids and only confirmed events. Confirmed natural stammers there will show up as misses until the detector improves; refresh the baseline after the detector work.
+
+### Change of plan (user, 2026-12-13): verbatim bake-off before any GPU/phoneme work
+- Options 2/3 of `docs/detection-research.md` are on hold. Bolo is treated as **commercial**: no non-commercial models or data.
+- Speechmatics part-words are now evidence (`1dbcd5e`): `src/lib/verbatimEvents.ts` (shared rules) + a `verbatim` lane in `sessionMoments`. Replay of T5: a sound repetition on "Paris" (9.13–9.89 s) where Phase 2 found nothing. The review UI still draws from the old lanes, not from `moments` (open item).
+- T5 (`15-33-30`) script label times were guessed (Deepgram heard 3 words): "paris" is labelled 8.43–8.78 s, the audio has it at ~9.1–9.9 s. Re-time those 4 events (from the verbatim words once available) with the user's OK.
+- Bake-off: `node scripts/verbatimBakeoff.mjs` (estimate, no calls) / `--check` / `--run [--only …]`. Keys in `.env.local`: `ASSEMBLYAI_API_KEY`, `ELEVENLABS_API_KEY`, `GEMINI_API_KEY` (+ optional `GEMINI_MODEL`). 17 recordings, 11.97 min, about $0.27 before free credits (AssemblyAI ~$0.04, ElevenLabs ~$0.04, Gemini ~$0.19). Output `recordings/<id>/verbatim/` (gitignored); AssemblyAI transcripts deleted after download.
+- Scoring: `npm run -s score:verbatim`: per source and type, natural vs script (script events only on the 5 regression recordings), right word/gap, false alarms (unanswered candidates left out) incl. T1/T2, timing.
+- Baseline before the bake-off (0 natural labels confirmed yet): script events — Speechmatics sound rep 1/4, word rep 2/3, fillers 1/3; Deepgram sound rep 0/4, word rep 3/3, fillers 3/3; 1 false alarm each.
 
 ### Direction (decided by the user, 2026-12-10)
 - Silence alone is never a block. A pause is a pause unless there is evidence of struggle (e.g. a tense or abrupt onset after the gap, partial sound attempts, or the provider marking a fragment).
