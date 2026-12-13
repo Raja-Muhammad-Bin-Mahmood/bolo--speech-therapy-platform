@@ -55,6 +55,36 @@ console.log(
   } (negative = drawn early)`
 );
 console.log(`  heard: Deepgram ${pw.deepgram.length} words, Speechmatics ${pw.speechmatics.length} words`);
+
+// Session health: was this recording a fair test of the detector at all?
+// token = connect → socket created (edge-function round trip); ready = socket usable;
+// lag = how long after a word ended its Deepgram final arrived (audio clock).
+const problems: string[] = [];
+const health: string[] = [];
+for (const p of ["deepgram", "speechmatics"] as const) {
+  const connect = lines.find((l) => l.k === `ws.${p}.connect`)?.t;
+  const create = lines.find((l) => l.k === `ws.${p}.create`)?.t;
+  const ready = timing.socketOpenMs[p];
+  const sent = meta.firstSentSample?.[p];
+  const share = sent == null ? 0 : 1 - sent / (meta.samples || 1);
+  health.push(`${p} token ${connect != null && create != null ? f((create - connect) / 1000, 1) : "—"} s, ready ${ready != null ? `${f(ready / 1000, 1)} s` : "never"}, ${Math.round(share * 100)}% of audio sent`);
+  if (sent == null) problems.push(`${p} never received audio`);
+  else if (share < 0.75) problems.push(`${p} missed the first ${f(sent / timing.sr, 1)} s`);
+}
+const lags: number[] = [];
+if (dg0 != null)
+  for (const l of lines) {
+    const ws = l.k === "ws.deepgram.msg" && l.m?.is_final ? l.m.channel?.alternatives?.[0]?.words : null;
+    if (ws?.length) lags.push(l.a / timing.sr - (dg0 + ws.at(-1).end));
+  }
+lags.sort((a, b) => a - b);
+const lagMed = lags.length ? lags[Math.floor(lags.length / 2)] : null;
+const lagMax = lags.length ? lags.at(-1)! : null;
+health.push(`Deepgram final lag median ${f(lagMed, 1)} s, max ${f(lagMax, 1)} s`);
+if (lagMax != null && lagMax > 4) problems.push(`transcripts arrived up to ${f(lagMax, 1)} s late (slow network)`);
+console.log(`  health: ${health.join(" · ")}`);
+const invalid = problems.length > 0;
+if (invalid) console.log(`  INVALID TEST: ${problems.join("; ")}`);
 console.log(`  app markers: ${countBy(moments, (m) => `${m.source}:${m.raw}`)}`);
 
 const scriptId = flag("--script");
@@ -83,7 +113,7 @@ if (existsSync(labelsPath)) {
   const name = scriptId ? testScript(scriptId)!.id : (JSON.parse(existsSync(join(dir, "test.json")) ? readFileSync(join(dir, "test.json"), "utf8") : "{}").script ?? id);
   console.log("");
   console.log(
-    `RESULT ${name}: ${pass ? "PASS" : "FAIL"} — found ${r.hits.length}/${expected} expected (${right} on the right word/gap), ` +
+    `RESULT ${name}: ${invalid ? "INVALID (re-record)" : pass ? "PASS" : "FAIL"} — found ${r.hits.length}/${expected} expected (${right} on the right word/gap), ` +
       `${r.falseAlarms.length} false alarms (${countBy(r.falseAlarms, (m) => m.raw)}), ${r.pauseChips.length} pause chips, ` +
       `up to ${r.maxMarkersPerMoment} markers on one moment`
   );
