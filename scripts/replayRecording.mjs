@@ -17,7 +17,7 @@
  * in your own signed-in Chrome instead, after agreeing to it.
  */
 import { chromium } from "playwright";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -87,8 +87,11 @@ await page.goto(url);
 await page.locator("[data-replay-start]").click({ timeout: 20000 });
 
 const outMeta = join(dir, "replays", run, "meta.json");
+// A rerun under an existing run name overwrites it: wait for a NEW meta.json.
+const startedAt = Date.now();
+const savedNow = () => existsSync(outMeta) && statSync(outMeta).mtimeMs >= startedAt - 1000;
 const deadline = Date.now() + (meta.durationSec + 60) * 1000;
-while (!existsSync(outMeta)) {
+while (!savedNow()) {
   if (Date.now() > deadline) {
     console.error("Timed out waiting for the replay run to be saved.");
     console.error(logs.slice(verbose ? -80 : -20).join("\n"));

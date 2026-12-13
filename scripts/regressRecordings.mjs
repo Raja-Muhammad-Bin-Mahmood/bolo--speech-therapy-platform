@@ -1,0 +1,116 @@
+#!/usr/bin/env node
+/**
+ * BOLO — regression tests from the user's own replayed recordings.
+ *
+ *   npm run test:recordings                 replay every recording in the baseline, check, compare
+ *   npm run test:recordings -- --no-replay  only re-check the last regression run
+ *   npm run test:recordings -- --update --repeat 3
+ *                                           after an intended improvement: replay each recording 3 times and
+ *                                           store the worst result as the baseline
+ *
+ * No provider calls: each recording is replayed from its saved WAV and saved
+ * provider messages (scripts/replayRecording.mjs; needs `npm run dev` and the
+ * installed Chrome). Expected outcomes come from each recording's labels.json.
+ *
+ * The baseline lives in recordings/regression.json, next to the recordings
+ * (gitignored: the user's voice, transcripts and labels never leave this
+ * laptop). A run FAILS when any recording gets worse than its baseline:
+ *   - fewer expected events found, or fewer on the right word/gap;
+ *   - more false alarms than the baseline allows (baseline + tolerance,
+ *     because the DSP lane varies slightly between replays);
+ *   - any start audio lost (> 0.1 s);
+ *   - a live moment whose id changed in the review;
+ *   - the replay marked INVALID.
+ * It also prints each recording's label verdict (PASS means the detector
+ * met the labels exactly); that is the target, not the regression bar.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const replay = !args.includes("--no-replay");
+const update = args.includes("--update");
+const repeatAt = args.indexOf("--repeat");
+const repeat = repeatAt >= 0 ? Math.max(1, Number(args[repeatAt + 1]) || 1) : 1;
+const RUN = "regression";
+const BASE = "recordings/regression.json";
+/** Replays of the same recording differ by up to one DSP event. */
+const FA_TOLERANCE = 1;
+
+const DEFAULT_IDS = {
+  "2026-12-13T08-47-29-free": "T1",
+  "2026-12-13T15-26-06-free": "T2",
+  "2026-12-13T15-27-38-free": "T3",
+  "2026-12-13T15-28-29-free": "T4",
+  "2026-12-13T15-33-30-free": "T5",
+};
+
+const baseline = existsSync(BASE) ? JSON.parse(readFileSync(BASE, "utf8")) : { recordings: {} };
+const ids = Object.keys(baseline.recordings).length ? Object.keys(baseline.recordings) : Object.keys(DEFAULT_IDS);
+
+function sh(cmd, argv) {
+  return execFileSync(cmd, argv, { encoding: "utf8", shell: true, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+// One result per recording: with --repeat, the WORST of the replays
+// (most false alarms, fewest found), so the bar holds on a bad replay too.
+const results = {};
+for (const id of ids) {
+  for (let k = 0; k < (replay ? repeat : 1); k++) {
+    if (replay) {
+      process.stdout.write(`replaying ${id}${repeat > 1 ? ` (${k + 1}/${repeat})` : ""} … `);
+      sh("node", ["scripts/replayRecording.mjs", id, "--run", RUN]);
+      process.stdout.write("done\n");
+    }
+    const out = sh("npm", ["run", "-s", "check:rec", "--", id, "--run", RUN]);
+    const line = out.split("\n").find((l) => l.startsWith("JSON "));
+    if (!line) throw new Error(`no labelled result for ${id} (does it have labels.json?)`);
+    const r = JSON.parse(line.slice(5));
+    const prev = results[id];
+    results[id] = prev
+      ? {
+          ...prev,
+          found: Math.min(prev.found, r.found),
+          right: Math.min(prev.right, r.right),
+          falseAlarms: Math.max(prev.falseAlarms, r.falseAlarms),
+          startLostSec: Math.max(prev.startLostSec ?? 0, r.startLostSec ?? 0),
+          invalid: prev.invalid || r.invalid,
+          idsKept: r.idsLive != null && r.idsKept !== r.idsLive ? r.idsKept : prev.idsKept,
+          idsLive: r.idsLive != null && r.idsKept !== r.idsLive ? r.idsLive : prev.idsLive,
+          falseAlarmRange: [Math.min(prev.falseAlarmRange[0], r.falseAlarms), Math.max(prev.falseAlarmRange[1], r.falseAlarms)],
+        }
+      : { ...r, falseAlarmRange: [r.falseAlarms, r.falseAlarms] };
+  }
+}
+
+if (update) {
+  const next = { updated: new Date().toISOString(), recordings: {} };
+  for (const [id, r] of Object.entries(results))
+    next.recordings[id] = { test: r.test, found: r.found, right: r.right, falseAlarms: r.falseAlarms, falseAlarmRange: r.falseAlarmRange, expected: r.expected, replays: repeat };
+  writeFileSync(BASE, JSON.stringify(next, null, 2) + "\n");
+  console.log(`baseline stored in ${BASE}`);
+}
+
+let failed = 0;
+console.log("");
+console.log("| Test | Found (right) | False alarms, worst (allowed) | Start lost (s) | Moment ids kept | Regression | Labels |");
+console.log("|---|---|---|---|---|---|---|");
+for (const [id, r] of Object.entries(results)) {
+  const b = (update ? null : baseline.recordings[id]) ?? { found: r.found, right: r.right, falseAlarms: r.falseAlarms };
+  const allowed = b.falseAlarms + FA_TOLERANCE;
+  const problems = [];
+  if (r.invalid) problems.push("INVALID replay");
+  if (r.found < b.found) problems.push(`found ${r.found} < ${b.found}`);
+  if (r.right < b.right) problems.push(`right ${r.right} < ${b.right}`);
+  if (r.falseAlarms > allowed) problems.push(`false alarms ${r.falseAlarms} > ${allowed}`);
+  if ((r.startLostSec ?? 0) > 0.1) problems.push(`start lost ${r.startLostSec.toFixed(2)} s`);
+  if (r.idsLive != null && r.idsKept !== r.idsLive) problems.push(`ids ${r.idsKept}/${r.idsLive}`);
+  if (problems.length) failed++;
+  const labelsPass = r.found === r.expected && r.right === r.expected && r.falseAlarms === 0;
+  console.log(
+    `| ${r.test} | ${r.found}/${r.expected} (${r.right}) | ${r.falseAlarms}${r.falseAlarmRange[0] !== r.falseAlarmRange[1] ? ` (range ${r.falseAlarmRange[0]}–${r.falseAlarmRange[1]})` : ""} (≤ ${allowed}) | ${(r.startLostSec ?? 0).toFixed(2)} | ${r.idsLive == null ? "—" : `${r.idsKept}/${r.idsLive}`} | ${problems.length ? `FAIL: ${problems.join("; ")}` : "ok"} | ${labelsPass ? "PASS" : "not yet"} |`
+  );
+}
+console.log("");
+console.log(failed ? `── ${failed} recording(s) regressed ──` : `── no regressions (${ids.length} recordings) ──`);
+process.exit(failed ? 1 : 0);
