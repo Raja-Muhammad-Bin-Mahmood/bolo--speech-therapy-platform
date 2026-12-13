@@ -13,7 +13,7 @@
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { appTokens, parseLines, providerWords, recTiming, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
+import { appTokens, eventOrigin, parseLines, providerWords, recTiming, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
 import { appMoments, countBy, evaluateLabels, liveMomentIds, normWord, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
 import { testScript } from "../src/lib/debug/testScripts";
 
@@ -134,7 +134,10 @@ if (scriptId) {
   const prov = pw.deepgram.length ? pw.deepgram : pw.speechmatics;
   const words = truthWords(script, prov, meta.durationSec);
   const existing = existsSync(labelsPath) ? (JSON.parse(readFileSync(labelsPath, "utf8")) as Labels & { prefilledFrom?: string }) : null;
-  if (!existing || existing.prefilledFrom) {
+  // Never overwrite the user's own work: candidates, confirmed natural
+  // stammers and rejections live in the same file (Phase 3).
+  const ownWork = existing?.events.some((e) => e.status != null || eventOrigin(e) === "natural");
+  if (!existing || (existing.prefilledFrom && !ownWork)) {
     writeFileSync(labelsPath, JSON.stringify(prefillLabels(id, script, words), null, 2));
     console.log(`  labels.json pre-filled from ${script.id}; words not heard by the provider (times guessed): ${words.filter((w) => w.guessed).map((w) => w.text).join(", ") || "none"}`);
   } else {
@@ -167,6 +170,9 @@ if (existsSync(labelsPath)) {
   );
   for (const h of r.hits)
     console.log(`  hit  ${h.expected.type} ${f(h.expected.start)}–${f(h.expected.end)} s by ${h.by.map((m) => `${m.source}:${m.raw}${m.word ? `("${m.word}")` : ""}`).join(" + ")}${h.placement === "wrong-word" ? "  ← wrong word" : ""}`);
+  const nat = { hit: r.hits.filter((h) => eventOrigin(h.expected) === "natural"), miss: r.misses.filter((m) => eventOrigin(m) === "natural") };
+  if (nat.hit.length + nat.miss.length)
+    console.log(`  natural stammers (your own, confirmed): found ${nat.hit.length}/${nat.hit.length + nat.miss.length} (${nat.hit.filter((h) => h.placement === "right").length} on the right word/gap)`);
   for (const m of r.misses) console.log(`  miss ${m.type} ${f(m.start)}–${f(m.end)} s${m.word != null ? ` on "${labels.words[m.word]?.text}"` : " (gap)"}`);
   for (const m of r.falseAlarms) console.log(`  FA   ${m.source}:${m.raw} ${f(m.start)}–${f(m.end)} s${m.word ? ` on "${m.word}"` : ""}`);
   // One machine-readable line for before → after tables (scripts/compareRuns.mjs).

@@ -254,6 +254,26 @@ export interface LabelEvent {
   word: number | null;
   certain: boolean;
   note?: string;
+  /** absent = confirmed by the user. "candidate" = pre-marked by
+   *  scripts/findStammerCandidates, not yet checked; "rejected" = the user
+   *  said no (kept so a re-scan doesn't offer it again). Only confirmed
+   *  events are ground truth. */
+  status?: "candidate" | "rejected";
+  /** "script" = a deliberate event from the test script; "natural" = the
+   *  user's own stammer. Absent on old files: see eventOrigin. */
+  origin?: "script" | "natural";
+  /** candidates: why the scanner marked this spot, and its ranking score */
+  why?: string[];
+  score?: number;
+}
+
+/** Ground truth only: candidates and rejected spots are not labels. */
+export function confirmedEvents(labels: Pick<Labels, "events">): LabelEvent[] {
+  return labels.events.filter((e) => e.status == null);
+}
+
+export function eventOrigin(e: LabelEvent): "script" | "natural" {
+  return e.origin ?? (/^T\d+-[ep]\d+$/.test(e.id) ? "script" : "natural");
 }
 
 export interface Labels {

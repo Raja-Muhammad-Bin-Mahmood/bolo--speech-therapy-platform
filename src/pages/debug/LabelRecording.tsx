@@ -8,6 +8,12 @@
  * Drag on the waveform to select a region; Space plays it. Mark events
  * (type, region, the word it belongs to or "between words") and correct the
  * words, then Save: labels.json next to the recording.
+ *
+ * Candidate review (Phase 3): scripts/findStammerCandidates pre-marks
+ * possible stammers (status "candidate"). Open /debug/label?debug=1&rec=<id>:
+ * each candidate is zoomed, selected and played; Y = yes (type from 1–7,
+ * region = the selection, drag to adjust), U = yes but unsure, N = no,
+ * R = play again, ←/→ = previous/next. Every decision saves at once.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { decodeWav } from "../../lib/debug/wav";
@@ -75,6 +81,8 @@ export default function LabelRecording() {
   const [view, setView] = useState<[number, number]>([0, 10]);
   const [sel, setSel] = useState<[number, number] | null>(null);
   const [playhead, setPlayhead] = useState(0);
+  /** index into the open candidates (status "candidate") being reviewed */
+  const [cand, setCand] = useState(0);
   const [form, setForm] = useState<{ type: LabelType; word: string; certain: boolean; note: string }>({
     type: "block",
     word: "between",
@@ -90,6 +98,9 @@ export default function LabelRecording() {
     if (!local) return;
     void getJson<Listed[]>("/__bolo/recordings").then((l) => setList(l ?? []));
   }, [local]);
+
+  // ?rec=<id> opens a recording directly (links from the labelling walkthrough)
+  const autoRec = useMemo(() => new URLSearchParams(window.location.search).get("rec"), []);
 
   const load = useCallback(async (id: string) => {
     setStatus("Loading…");
@@ -117,7 +128,12 @@ export default function LabelRecording() {
     setRun("");
     setRunData(null);
     setStatus(labels ? "Loaded saved labels." : "No labels yet: words seeded from the provider. Correct them.");
+    setCand(0);
   }, []);
+
+  useEffect(() => {
+    if (local && autoRec) void load(autoRec);
+  }, [local, autoRec, load]);
 
   useEffect(() => {
     if (!rec || !run) {
@@ -246,13 +262,13 @@ export default function LabelRecording() {
     setForm((f) => ({ ...f, word: overlapping.length ? String(overlapping[0]) : "between" }));
   }, [overlapping]);
 
-  const save = async () => {
+  const save = async (evs: LabelEvent[] = events) => {
     if (!rec) return;
     const body: Labels = {
       version: 1,
       recordingId: rec.id,
       words: [...words].sort((a, b) => a.start - b.start),
-      events: [...events].sort((a, b) => a.start - b.start),
+      events: [...evs].sort((a, b) => a.start - b.start),
       notes,
       updatedAt: new Date().toISOString(),
     };
@@ -261,7 +277,12 @@ export default function LabelRecording() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body, null, 2),
     });
-    setStatus(r.ok ? `Saved labels.json (${body.words.length} words, ${body.events.length} events).` : `Save failed: ${r.status}`);
+    const open = body.events.filter((e) => e.status === "candidate").length;
+    setStatus(
+      r.ok
+        ? `Saved labels.json (${body.words.length} words, ${body.events.filter((e) => e.status == null).length} labels${open ? `, ${open} candidates left` : ""}).`
+        : `Save failed: ${r.status}`
+    );
     if (r.ok) setDirty(false);
   };
 
@@ -269,6 +290,75 @@ export default function LabelRecording() {
     setWords((w) => fn(w));
     setDirty(true);
   };
+
+  // ── candidate review ──
+  const openCands = useMemo(() => events.filter((e) => e.status === "candidate").sort((a, b) => a.start - b.start), [events]);
+  const current = openCands.length ? openCands[Math.min(cand, openCands.length - 1)] : null;
+  const decided = events.filter((e) => e.origin === "natural" && e.status !== "candidate" && e.why).length;
+  const focusCand = useCallback(
+    (c: LabelEvent | null, autoplay = true) => {
+      if (!c || !rec) return;
+      const d = rec.samples.length / rec.sr;
+      const pad = Math.max(1.5, (c.end - c.start) * 0.4);
+      setView([Math.max(0, c.start - pad), Math.min(d, c.end + pad)]);
+      setSel([c.start, c.end]);
+      setForm((f) => ({ ...f, type: c.type, word: c.word == null ? "between" : String(c.word), certain: true }));
+      if (autoplay) play(Math.max(0, c.start - 0.4), Math.min(d, c.end + 0.4));
+    },
+    [rec, play]
+  );
+  const currentId = current?.id;
+  useEffect(() => {
+    // focus (and play) each candidate as it comes up
+    if (current) focusCand(current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId]);
+
+  const decide = useCallback(
+    (answer: "yes" | "unsure" | "no") => {
+      if (!current) return;
+      const region = sel ?? [current.start, current.end];
+      const next = events.map((e) => {
+        if (e.id !== current.id) return e;
+        if (answer === "no") return { ...e, status: "rejected" as const };
+        const { status: _s, ...rest } = e;
+        return {
+          ...rest,
+          type: form.type,
+          start: +region[0].toFixed(3),
+          end: +region[1].toFixed(3),
+          word: form.word === "between" ? null : Number(form.word),
+          certain: answer === "yes",
+          origin: "natural" as const,
+        };
+      });
+      setEvents(next);
+      void save(next);
+      // the decided one leaves the open list, so the same index is the next one
+      setCand((i) => Math.min(i, Math.max(0, openCands.length - 2)));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [current, sel, events, form, openCands.length]
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !current) return;
+      const k = e.key.toLowerCase();
+      if (k === "y") decide("yes");
+      else if (k === "u") decide("unsure");
+      else if (k === "n") decide("no");
+      else if (k === "r") focusCand(current);
+      else if (e.key === "ArrowRight") setCand((i) => Math.min(openCands.length - 1, i + 1));
+      else if (e.key === "ArrowLeft") setCand((i) => Math.max(0, i - 1));
+      else if (/^[1-7]$/.test(e.key)) setForm((f) => ({ ...f, type: LABEL_TYPES[Number(e.key) - 1] }));
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [current, decide, focusCand, openCands.length]);
 
   if (!local) return <p className="p-8 text-white">The labelling page only runs on localhost.</p>;
 
@@ -311,7 +401,7 @@ export default function LabelRecording() {
               </option>
             ))}
           </select>
-          <button type="button" onClick={save} disabled={!rec} className="rounded-control bg-primary px-4 py-2 text-sm font-medium hover:bg-primary-hover disabled:opacity-50">
+          <button type="button" onClick={() => void save()} disabled={!rec} className="rounded-control bg-primary px-4 py-2 text-sm font-medium hover:bg-primary-hover disabled:opacity-50">
             Save labels{dirty ? " *" : ""}
           </button>
           {rec && (
@@ -332,6 +422,78 @@ export default function LabelRecording() {
 
         {rec && derived && (
           <>
+            {(current || decided > 0) && (
+              <section className="space-y-3 rounded-card border border-primary/40 bg-surface-1 p-4" aria-live="polite">
+                {current ? (
+                  <>
+                    <div className="flex flex-wrap items-baseline gap-3">
+                      <h2 className="font-heading text-lg font-semibold">
+                        Is this a stammer? <span className="text-soft-gray">· candidate {Math.min(cand, openCands.length - 1) + 1} of {openCands.length} left</span>
+                      </h2>
+                      <span className="font-mono text-caption text-soft-gray">
+                        {fmt(current.start)}–{fmt(current.end)} s · {current.word == null ? "between words" : `on “${words[current.word]?.text ?? "?"}”`} · score {current.score ?? "—"}
+                      </span>
+                    </div>
+                    <ul className="list-disc pl-5 text-sm text-white/80">
+                      {(current.why ?? []).map((w) => (
+                        <li key={w}>{w}</li>
+                      ))}
+                    </ul>
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="text-soft-gray">Type (keys 1–7):</span>
+                      {LABEL_TYPES.map((t, i) => (
+                        <button
+                          key={t}
+                          type="button"
+                          aria-pressed={form.type === t}
+                          onClick={() => setForm((f) => ({ ...f, type: t }))}
+                          className={`rounded-control border px-2 py-0.5 ${form.type === t ? "border-primary bg-primary/30" : "border-white/20"}`}
+                        >
+                          {i + 1} {LABEL_NAMES[t]}
+                          {form.type === t ? " ✓" : ""}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <select className="rounded-tile bg-surface-2 px-2 py-1" value={form.word} onChange={(e) => setForm({ ...form, word: e.target.value })} aria-label="Which word">
+                        <option value="between">Between words</option>
+                        {words.map((w, i) => (
+                          <option key={i} value={String(i)}>
+                            On “{w.text}” ({fmt(w.start)} s)
+                          </option>
+                        ))}
+                      </select>
+                      <button type="button" className="rounded-control bg-primary px-4 py-1.5 font-medium hover:bg-primary-hover" onClick={() => decide("yes")}>
+                        Y · Yes, a stammer
+                      </button>
+                      <button type="button" className="rounded-control border border-white/30 px-3 py-1.5" onClick={() => decide("unsure")}>
+                        U · Yes, but not sure
+                      </button>
+                      <button type="button" className="rounded-control border border-white/30 px-3 py-1.5" onClick={() => decide("no")}>
+                        N · No
+                      </button>
+                      <button type="button" className="rounded-control px-3 py-1.5 text-soft-gray hover:text-white" onClick={() => focusCand(current)}>
+                        R · Play again
+                      </button>
+                      <button type="button" className="rounded-control px-2 py-1.5 text-soft-gray hover:text-white" onClick={() => setCand((i) => Math.max(0, i - 1))}>
+                        ← Previous
+                      </button>
+                      <button type="button" className="rounded-control px-2 py-1.5 text-soft-gray hover:text-white" onClick={() => setCand((i) => Math.min(openCands.length - 1, i + 1))}>
+                        Skip →
+                      </button>
+                    </div>
+                    <p className="text-caption text-soft-gray">
+                      The highlighted selection becomes the event: drag on the waveform first to tighten it. Each answer saves straight away. Heard a stammer that isn't offered? Drag
+                      across it and use “Mark an event” below.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm">
+                    All candidates in this recording are checked ({decided} answered). Anything missed? Drag across it on the waveform and use “Mark an event” below.
+                  </p>
+                )}
+              </section>
+            )}
             <section className="rounded-card bg-surface-1 p-3 text-caption text-soft-gray">
               Audio {fmt(duration)} s · Deepgram stream starts at {derived.timing.providerT0.deepgram != null ? fmt(derived.timing.providerT0.deepgram) : "—"} s ·
               Speechmatics at {derived.timing.providerT0.speechmatics != null ? fmt(derived.timing.providerT0.speechmatics) : "—"} s · app clock pin at{" "}
@@ -422,13 +584,15 @@ export default function LabelRecording() {
               )}
               {row(
                 "Your labels",
-                events.map((e) => ({
-                  key: e.id,
-                  start: e.start,
-                  end: e.end,
-                  text: `${e.type}${e.certain ? "" : "?"}`,
-                  cls: TYPE_COLOUR[e.type],
-                }))
+                events
+                  .filter((e) => e.status !== "rejected")
+                  .map((e) => ({
+                    key: e.id,
+                    start: e.start,
+                    end: e.end,
+                    text: `${e.status === "candidate" ? "candidate: " : ""}${e.type}${e.certain ? "" : "?"}`,
+                    cls: e.status === "candidate" ? "border border-dashed border-white/50 bg-transparent" : TYPE_COLOUR[e.type],
+                  }))
               )}
               {row(
                 "Deepgram",
@@ -505,6 +669,7 @@ export default function LabelRecording() {
                           end: +sel[1].toFixed(3),
                           word: form.word === "between" ? null : Number(form.word),
                           certain: form.certain,
+                          origin: "natural",
                           ...(form.note ? { note: form.note } : {}),
                         },
                       ]);
@@ -522,6 +687,7 @@ export default function LabelRecording() {
                       <li key={e.id} className="flex items-center gap-2">
                         <span className={`inline-block h-3 w-3 rounded-full ${TYPE_COLOUR[e.type]}`} aria-hidden />
                         <span className="flex-1">
+                          {e.status === "candidate" ? "Candidate: " : e.status === "rejected" ? "Rejected: " : ""}
                           {LABEL_NAMES[e.type]} {e.certain ? "" : "(unsure)"} · {fmt(e.start)}–{fmt(e.end)} s ·{" "}
                           {e.word == null ? "between words" : `on “${words[e.word]?.text ?? "?"}”`}
                           {e.note ? ` · ${e.note}` : ""}

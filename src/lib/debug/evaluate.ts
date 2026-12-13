@@ -12,7 +12,7 @@
  */
 import { mergeAcousticEvents } from "../mergeAcousticEvents";
 import type { AcousticEvent } from "../../hooks/useAcousticAnalysis";
-import { reviewPayload, type LabelEvent, type LabelType, type LabelWord, type Labels, type ProvWord, type RecLine, type RecTiming } from "./recordingModel";
+import { confirmedEvents, reviewPayload, type LabelEvent, type LabelType, type LabelWord, type Labels, type ProvWord, type RecLine, type RecTiming } from "./recordingModel";
 import type { TestScript } from "./testScripts";
 import type { SessionMoment } from "../sessionMoments";
 
@@ -221,11 +221,11 @@ export function regionOf(ev: { from: number; to?: number; where: "on" | "gapBefo
 export function prefillLabels(recordingId: string, script: TestScript, words: LabelWord[]): Labels & { prefilledFrom: string } {
   const events: LabelEvent[] = script.events.map((e, i) => {
     const [s, en] = regionOf(e, words);
-    return { id: `${script.id}-e${i}`, type: e.type, start: +s.toFixed(3), end: +Math.max(en, s + 0.05).toFixed(3), word: e.where === "on" ? e.from : null, certain: true };
+    return { id: `${script.id}-e${i}`, type: e.type, start: +s.toFixed(3), end: +Math.max(en, s + 0.05).toFixed(3), word: e.where === "on" ? e.from : null, certain: true, origin: "script" };
   });
   script.pausesBefore.forEach((wi, i) => {
     const [s, en] = regionOf({ from: wi, where: "gapBefore" }, words);
-    events.push({ id: `${script.id}-p${i}`, type: "pause", start: +s.toFixed(3), end: +Math.max(en, s + 0.05).toFixed(3), word: null, certain: true });
+    events.push({ id: `${script.id}-p${i}`, type: "pause", start: +s.toFixed(3), end: +Math.max(en, s + 0.05).toFixed(3), word: null, certain: true, origin: "script" });
   });
   return {
     version: 1,
@@ -254,7 +254,7 @@ export interface EvalResult {
 }
 
 export function evaluateLabels(labels: Labels, moments: AppMoment[], wordsHeard: number): EvalResult {
-  const expected = labels.events.filter((e) => e.type !== "pause");
+  const expected = confirmedEvents(labels).filter((e) => e.type !== "pause");
   const used = new Set<AppMoment>();
   const hits: EvalResult["hits"] = [];
   const misses: LabelEvent[] = [];
