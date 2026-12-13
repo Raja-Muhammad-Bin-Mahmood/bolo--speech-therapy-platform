@@ -4,7 +4,7 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Test sc
 
 ## Status
 - **Phase 1: done** (2026-12-13). The Closer recording (e) is deferred by the user.
-- **Phase 2: in progress.** Scope below, including the user's additions.
+- **Phase 2: done** (2026-12-13). Waiting for the user's go-ahead for Phase 3.
 - Phase 3 starts with labelling the user's real stammers (top priority, below).
 
 ## Tools (Phase 1)
@@ -15,6 +15,7 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Test sc
   - Wired into Free Practice, Script Mode and Closer.
 - **Replay** (`src/lib/debug/replay.ts`, `node scripts/replayRecording.mjs <id> [--run name]`): the WAV plays as the mic and the saved provider messages are replayed through fake sockets on the recorded timeline. No provider calls. If the app's first-sent sample changes, provider timestamps are rebased. Output goes to `recordings/<id>/replays/<run>/`. Live re-send mode (`&providers=live`) costs credit: ask the user first. Closer replay is not supported.
 - **Labelling page** `/debug/label?debug=1` (dev only, localhost): waveform, region playback (Space), rows for true words / labels / Deepgram / Speechmatics / app transcript / app DSP, event marking (type, region, word or gap, sure/unsure). Saves `labels.json` next to the recording. App rows can come from a replay run.
+- **Before → after table** `node scripts/compareRuns.mjs <before-run> <after-run>` (T1–T5 by default). **Regression** `npm run test:recordings` (Phase 2).
 - **Checker** `npm run -s check:rec -- [<id>|latest] [--script Tn] [--run <replay>]`: provider start times, placement error per provider, a health line (token time, socket ready, share of audio sent, Deepgram final lag), INVALID when the network spoilt the session (provider never got audio, missed >25 %, lag >4 s, or a 1011 timeout), label pre-fill from the script, verdict (hits on the right word/gap, misses, false alarms, markers per moment).
 - Shared audio-time model: `src/lib/debug/recordingModel.ts`. Evaluation: `src/lib/debug/evaluate.ts`.
 
@@ -65,23 +66,62 @@ The user stammered naturally in many of these sessions (beyond the scripted even
 
 Minor: Stop cleanup runs several times (up to 9 `mic.stop` per session).
 
-## Phase 2 — pipeline foundations (in progress)
+## Phase 2 — pipeline foundations (done 2026-12-13)
 
-From the plan:
-- Buffer mic audio from recording start and flush it when the socket opens; nothing spoken at the start may be lost.
-- One clock (audio-sample time) with a measured offset per provider.
-- A stable id per event, kept from the live view to the review.
-- Deduplicate partial revisions.
-- Events between words are gaps, not words.
-- Wait for the final transcripts after Stop, with a timeout.
-- Regression tests built from the replayed recordings; re-run all recordings through replay and report before → after.
+Scope = the plan's Phase 2 + the user's additions (rules E/F off; Speechmatics PCM16; buffer from mic start and during reconnects; auto-reconnect; a visible "slow / reconnecting" status; end-of-stream on Stop and wait for finals with a timeout; prove each fix by replay with no provider calls).
 
-User additions (2026-12-13):
-- Turn off rule E (interim text changes are not revisions) and rule F (block via `isSpeaking()` at final arrival). No replacements until Phase 3.
-- Send Speechmatics audio as 16-bit PCM instead of float32.
-- Buffer audio from mic start and during reconnects; reconnect automatically after a provider drop (e.g. Deepgram 1011); show a clear "connection is slow / reconnecting" status instead of failing silently.
-- Send end-of-stream to both providers on Stop and wait for the final transcripts, with a timeout.
-- Prove every fix by replaying the existing recordings with no provider calls: T1–T5 before → after (false alarms, events found, start audio lost, Speechmatics offset).
+### What changed (commits on `improve-review`)
+- `6c693b4` **Rules E and F off** (`deepgramDisfluency.ts` options `revisionRule`, `gapBlockRule`, both default false; `tests/deepgramRules.test.ts`).
+- `a40336f` **Transport module** `src/lib/providerStream.ts`:
+  - `AudioBacklog` keeps audio from the first captured sample (20 s of sent audio for resends, up to 120 s unsent) and flushes it when a socket is ready.
+  - PCM16 conversion.
+  - Link health (`live / slow / reconnecting / lost / finishing`, lag in seconds), backoff 0.5/1/2/4 s, max 4 attempts, resume point after a drop (end of the last final word).
+- `63e648f` **Replay harness**: exact sent ranges per message; per-stream offsets (`ws.<p>.stream {sample}` log lines; streams after a reconnect map correctly); fake sockets answer EndOfStream/CloseStream; `check:rec` measures placement on the live tokens.
+- `8e74643` **One audio clock + resilient sockets**:
+  - Session t = 0 is the first captured sample (`useAudioCapture` pins on the first worklet chunk; chunk-end anchors remove the sawtooth).
+  - Each chunk carries its sample position. Words are placed at `streamStartSample / rate + provider time`.
+  - Both hooks (`useSpeechmaticsWS`, `useDeepgramWS`): buffer before the socket is ready, Speechmatics `pcm_s16le`, reconnect on drop/1011/15 s stall (resume at the last final word, overlapping finals dropped), `finish()` sends EndOfStream / CloseStream and waits.
+- `b4fa5bd` **Stop waits for the last finals** (Free Practice, Script Mode):
+  - `lib/finishLanes.ts`: 4 s + up to 8 s when the upload is behind.
+  - Status line in words: "Connection is slow — transcription is about N s behind", "Connection dropped — reconnecting… your speech is kept", "Finishing — waiting for your last words…". Design snapshots: no new colour.
+- (Phase 2 final commit) **One moment = one event** `src/lib/sessionMoments.ts`:
+  - Every lane's report is merged per word or per gap, with a stable id (`<category>:w<wordStartMs>` / `<category>:g<prevWordStartMs|^>`).
+  - Blocks are gaps: never a word tag; on a word only if ≥ 50 % inside it; the DSP block no longer turns the Deepgram token into a "block" word.
+  - Repetition runs ("we we we we") are one moment.
+  - A filler heard by both providers on neighbouring words is one moment.
+  - In the payload as `moments` (Free, Script, Closer). The live view logs `tap.moments`; `check:rec` reports how many live ids survived into the review.
+- **Regression tests from the recordings**: `npm run test:recordings` (needs `npm run dev`; replays, no provider calls). Baseline in `recordings/regression.json` (gitignored). The current baseline is ONE replay taken just before the last merge fix (T1 0, T2 2, T3 4, T4 1, T5 1 false alarms), so it is lenient; the worst-of-3 refresh (`--update --repeat 3`) was stopped by low memory and should be rerun when the laptop has memory to spare. FAILS when a recording finds fewer expected events, places fewer on the right word/gap, has more false alarms than baseline + 1, loses start audio, or a live moment id changes. `--update --repeat 3` stores a new baseline after an intended improvement.
+
+### "Deduplicate partial revisions" — how it is covered
+- Interim text no longer produces events (rule E off).
+- Deepgram finals are deduped by (start, end, word).
+- After a reconnect, finals that start before the last final word ended are dropped (both providers).
+- The same moment reported by several lanes (DSP + tag + token, Speechmatics + Deepgram) is one moment with one id.
+
+### Before → after (replay, no provider calls; `node scripts/compareRuns.mjs p2-before p2-final`)
+| Test | False alarms | Expected events found (right word/gap) | Start audio lost (s) | Speechmatics offset (ms) | Deepgram offset (ms) | Max markers on one moment |
+|---|---|---|---|---|---|---|
+| T1 | 28 (revision×27, block×1) → 0 | 0/0 → 0/0 | 6.14 → 0.00 | −248 → 0 | 8 → 0 | 2 → 1 |
+| T2 | 21 (revision×18, block×3) → 1 (block×1) | 0/0 → 0/0 | 7.42 → 0.00 | −1000 → 0 | 24 → 0 | 3 → 2 |
+| T3 | 10 (block×3, interjection×2, revision×5) → 0 | 3/3 (2 right) → 3/3 (3 right) | 2.56 → 0.00 | 24 → 0 | 25 → 0 | 4 → 2 |
+| T4 | 7 (revision×5, word_repetition×2) → 0 | 3/3 (3) → 3/3 (3) | 3.58 → 0.00 | 24 → 0 | 24 → 0 | 4 → 2 |
+| T5 | 4 (block×3, revision×1) → 1 (block×1) | 0/4 → 0/4 | 6.14 → 0.00 | −232 → 0 | 24 → 0 | 3 → 2 |
+| **Total** | **70 → 2** | **5/10 → 6/10 on the right word/gap** | | | | |
+
+Intermediate runs (same table, after each step): rules E/F off (`p2-rules`) 70 → 16; + transport (`p2-transport`) 70 → 15; + moments (`p2-final`) 70 → 2. T1, T3, T4 now PASS their labels. Replays of the same recording vary by a few DSP blocks (another replay of the same code gave T2 2, T3 4, T4 1; see below).
+
+Recording (a) (no labels): first audio sent at 1.79 s (Speechmatics) and 2.56 s (Deepgram) → 0.00 s; Speechmatics placement −256 ms → 0 ms; 105 markers (56 revision) → 22 moments (8 fillers, 7 pauses, 3 prolongations, 3 blocks, 1 word repetition); all 22 live moment ids survived into the review.
+
+Moment ids: in every replay all live moments kept their id in the review (T1 6/6, T2 5/5, T3 9/9, T4 9/9, T5 4/4, (a) 22/22).
+
+### Known limits / open questions (for Phase 3)
+- **Replay variance**: the DSP lane samples the analyser on timers, so DSP blocks vary between replays of the same recording (0–3 per test). The regression bar allows +1 over the baseline.
+- **Remaining false alarms are all DSP blocks** in silence or on a word (T2 14.4–16.4 s and "somewhere", T5 ~7–8.6 s, T3/T4 sometimes). That is Phase 3 ("silence alone is never a block").
+- **T5 still 0/4**: the word-level ASR erases the sound repetitions (Phase 3, phoneme-level evaluation).
+- **The providers disagree on word timing by 0.3–0.7 s** on the same words (e.g. T4 "we" ×6, T3 "um"), already in the original recordings, so it is not our clock. The reconciler then shows the same filler twice ("Um … um"); the moments layer merges it into one moment, but the transcript still shows both words.
+- **The review still draws markers from the separate lanes** (word tags, token underlines, feed events, pause chips). It now draws blocks between words, but rendering ONE marker per moment from `payload.moments` is Phase 3 ("one moment = one event = one marker").
+- **Reconnect and slow-network paths are unit-tested and replay-tested** (quiet second sockets, end-of-stream), **not yet on a real dropping network**. The next live sessions will show the status line if the Wi-Fi stalls.
+- Recording sessions still need a stable network; the checker marks spoilt ones INVALID.
 
 ## Phase 3 — detection
 
