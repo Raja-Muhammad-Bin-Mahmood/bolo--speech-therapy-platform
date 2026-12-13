@@ -45,6 +45,18 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Branch 
 ### Open questions
 - None yet.
 
+### Test-script recordings (2026-12-13)
+
+| Recording | Meant as | Health | Result |
+|---|---|---|---|
+| 2026-12-13T08-47-29-free | T1 | OK (providers from 5.1/5.9 s, lag ≤1.8 s) | FAIL: 27 false `revision`, 2 false `block` |
+| 2026-12-13T11-10-41-free | T2 | INVALID: transcripts up to 21.9 s late; the audio contains the T1 passage | re-record |
+| 2026-12-13T11-11-41-free | T3 | INVALID: sockets never opened, 0% of audio sent | re-record |
+| 2026-12-13T11-12-10-free | T4 | INVALID: providers missed the first 28 s, lag up to 13 s; the audio contains T1's last sentence ("air in the car car car") | re-record |
+| 2026-12-13T11-13-10-free | T5 | INVALID: sockets never opened (DG 1011 timeout), 0% of audio sent | re-record |
+
+Cause: network, not the app or the dev server. ProtonVPN was on, and TCP connect to Supabase, Deepgram and Speechmatics took 0.7–1.1 s. The edge-function token fetch took 3–21 s and the provider sockets 1.5 s to never. The app gives the user no warning when this happens (Phase 2: connection-health indicator, buffer pre-open audio, timeout/retry). `check:rec` now prints a health line and marks such recordings INVALID (commit 700cd27).
+
 ## Phase 3 direction (decided by the user, 2026-12-10)
 - Silence alone is never a block. A pause is a pause unless there is evidence of struggle (e.g. a tense or abrupt onset after the gap, partial sound attempts, or the provider marking a fragment).
 - One moment = one event = one marker. A single fused event model; delete the separate chip systems that each draw their own marker for the same interval.
