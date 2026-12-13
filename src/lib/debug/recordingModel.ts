@@ -109,10 +109,15 @@ export interface ProvWord {
 /** Final provider words in audio time. */
 export function providerWords(meta: RecMeta, lines: RecLine[], timing = recTiming(meta, lines)): Record<"deepgram" | "speechmatics", ProvWord[]> {
   const out: Record<"deepgram" | "speechmatics", ProvWord[]> = { deepgram: [], speechmatics: [] };
-  const dg0 = timing.providerT0.deepgram;
-  const sm0 = timing.providerT0.speechmatics;
+  // Each provider stream counts from its own first sample. Since Phase 2 the
+  // transport logs every stream start (`ws.<p>.stream`, incl. reconnects);
+  // older recordings have one stream starting at firstSentSample.
+  let dg0 = timing.providerT0.deepgram;
+  let sm0 = timing.providerT0.speechmatics;
   for (const l of lines) {
-    if (l.k === "ws.deepgram.msg" && dg0 != null) {
+    if (l.k === "ws.deepgram.stream" && typeof l.sample === "number") dg0 = l.sample / timing.sr;
+    else if (l.k === "ws.speechmatics.stream" && typeof l.sample === "number") sm0 = l.sample / timing.sr;
+    else if (l.k === "ws.deepgram.msg" && dg0 != null) {
       const m = l.m;
       if (m?.type !== "Results" || !m.is_final) continue;
       for (const w of m.channel?.alternatives?.[0]?.words ?? []) {

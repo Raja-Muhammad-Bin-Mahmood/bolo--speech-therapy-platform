@@ -104,6 +104,7 @@ export function begin(mode: string, sessionId: string, info: Record<string, unkn
     tapState: new Map(),
     ended: false,
   };
+  for (const k of Object.keys(lastSent)) delete lastSent[k as RecProvider];
   line("begin", { mode, sessionId, info, replay: replayTarget ?? null, ua: navigator.userAgent });
 }
 
@@ -146,20 +147,36 @@ export function pcm(workletT: number, buffer: Float32Array, sampleRate: number |
   s.samples += buffer.length;
 }
 
-/** The chunk just captured was transmitted to `provider`. */
-export function sent(provider: RecProvider): void {
+/** Start sample of the most recent audio sent to each provider (replay rebasing). */
+const lastSent: Partial<Record<RecProvider, number>> = {};
+
+/**
+ * Audio was transmitted to `provider`. With `start`/`length` (sample index on
+ * the session audio clock) the exact range is recorded — the transport sends
+ * buffered audio later than it was captured. Without them, the chunk just
+ * captured is assumed (Gemini).
+ */
+export function sent(provider: RecProvider, start?: number, length?: number): void {
   const s = session;
-  if (!s || s.ended || !s.lastChunk) return;
+  if (!s || s.ended) return;
+  const c: ChunkRange | null =
+    start != null && length != null ? { start, end: start + length } : s.lastChunk ? { ...s.lastChunk } : null;
+  if (!c) return;
+  lastSent[provider] = c.start;
   const list = (s.sent[provider] ??= []);
   const last = list[list.length - 1];
-  const c = s.lastChunk;
   if (last && last.end === c.start) {
     last.end = c.end;
-  } else if (!last || last.end < c.end) {
+  } else if (!last || last.end !== c.end) {
     if (!last) line("sent.first", { provider, sample: c.start });
     else line("sent.resume", { provider, sample: c.start, gapFrom: last.end });
     list.push({ ...c });
   }
+}
+
+/** Start sample of the latest audio recorded as sent to `provider`. */
+export function lastSentStart(provider: RecProvider): number | null {
+  return lastSent[provider] ?? null;
 }
 
 /** A raw provider message (text frames verbatim; Gemini audio is stripped). */

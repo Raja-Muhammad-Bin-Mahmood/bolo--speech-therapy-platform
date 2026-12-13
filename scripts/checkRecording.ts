@@ -13,8 +13,8 @@
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseLines, providerWords, recTiming, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
-import { appMoments, countBy, evaluateLabels, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
+import { appTokens, parseLines, providerWords, recTiming, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
+import { appMoments, countBy, evaluateLabels, normWord, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
 import { testScript } from "../src/lib/debug/testScripts";
 
 const root = process.cwd();
@@ -47,13 +47,47 @@ console.log(`Recording ${id} (${meta.mode}, ${f(meta.durationSec, 1)} s)${run ? 
 // Timing of the app run being judged: the original session, or a replay run.
 const sm0 = appTiming.providerT0.speechmatics;
 const dg0 = appTiming.providerT0.deepgram;
-const smOffsetMs = sm0 != null && appTiming.pinAudio != null ? Math.round((appTiming.pinAudio - sm0) * 1000) : null;
-const dgOffsetMs = dg0 != null && appTiming.appDeepgramT0 != null ? Math.round((appTiming.appDeepgramT0 - dg0) * 1000) : null;
+// Placement error, measured end to end: where the app drew each provider's
+// words (review tokens, audio time) vs where that provider put them (its own
+// messages, audio time). Median over words matched by text within ±1 s.
+const runWords = providerWords(appMeta, appLines, appTiming);
+// Every token the live transcript ever held (tap diffs, last version per id)
+// — Speechmatics tokens are mostly replaced by Deepgram ones before the review.
+const liveToks = new Map<string, { text: string; start: number; source: string }>();
+for (const l of appLines) {
+  if (l.k !== "tap.tokens") continue;
+  for (const c of l.changed ?? []) {
+    const v = c.v;
+    if (v && typeof v.startTimeMs === "number")
+      liveToks.set(String(c.key), { text: String(v.word ?? ""), start: v.startTimeMs / 1000 + (appTiming.sessionToAudio ?? 0), source: String(v.source ?? "") });
+  }
+}
+const toks = liveToks.size > 0 ? [...liveToks.values()] : appTokens(appLines, appTiming);
+function measuredOffsetMs(provider: "deepgram" | "speechmatics"): number | null {
+  const diffs: number[] = [];
+  for (const t of toks) {
+    if (t.source !== provider) continue;
+    const n = normWord(t.text);
+    if (!n) continue;
+    let best: number | null = null;
+    for (const w of runWords[provider]) {
+      if (normWord(w.text) !== n) continue;
+      const d = t.start - w.start;
+      if (Math.abs(d) <= 1 && (best == null || Math.abs(d) < Math.abs(best))) best = d;
+    }
+    if (best != null) diffs.push(best);
+  }
+  if (diffs.length < 3) return null;
+  diffs.sort((a, b) => a - b);
+  return Math.round(diffs[Math.floor(diffs.length / 2)] * 1000);
+}
+const smOffsetMs = measuredOffsetMs("speechmatics");
+const dgOffsetMs = measuredOffsetMs("deepgram");
 console.log(
   `  provider audio starts: Speechmatics ${f(sm0)} s, Deepgram ${f(dg0)} s (audio before that was never sent) · app clock pin ${f(appTiming.pinAudio)} s`
 );
 console.log(
-  `  app placement error: Speechmatics words ${smOffsetMs != null ? `${smOffsetMs} ms` : "—"}, Deepgram words ${dgOffsetMs != null ? `${dgOffsetMs} ms` : "—"} (negative = drawn early)`
+  `  app placement error (measured on the live tokens): Speechmatics words ${smOffsetMs != null ? `${smOffsetMs} ms` : "—"}, Deepgram words ${dgOffsetMs != null ? `${dgOffsetMs} ms` : "—"} (negative = drawn early)`
 );
 console.log(`  heard: Deepgram ${pw.deepgram.length} words, Speechmatics ${pw.speechmatics.length} words`);
 

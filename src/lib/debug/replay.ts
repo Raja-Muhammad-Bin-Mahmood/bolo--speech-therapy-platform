@@ -184,15 +184,26 @@ function installFakeSockets(lines: Line[], meta: any): void {
     onclose: ((ev: CloseEvent) => void) | null = null;
     onerror: ((ev: Event) => void) | null = null;
     private timers: number[] = [];
+    /** Recorded messages not delivered yet (flushed on end-of-stream). */
+    private pending: { done: boolean; fn: () => void }[] = [];
     private provider: Provider;
     private shiftSec: number | null = null;
 
-    constructor(url: string, protocols?: string | string[]) {
+    constructor(url: string, protocols?: string | string[], silent = false) {
       super();
       this.url = url;
       this.provider = providerOf(url)!;
       const p = Array.isArray(protocols) ? protocols[0] : protocols;
       this.protocol = p ?? "";
+      if (silent) {
+        // A reconnect during replay: the recording has no messages for a
+        // second stream, so this one opens and stays quiet until closed.
+        this.schedule(300, () => {
+          this.readyState = 1;
+          this.dispatch("open", new Event("open"));
+        });
+        return;
+      }
       const pre = `ws.${this.provider}.`;
       const mine = lines.filter((l) => l.k.startsWith(pre));
       const openLine = mine.find((l) => l.k === `${pre}open`);
@@ -212,11 +223,15 @@ function installFakeSockets(lines: Line[], meta: any): void {
       });
       for (const m of msgs) {
         last = Math.max(last, at(m.t));
-        this.schedule(last, () => {
-          if (this.readyState !== 1) return;
+        const item = { done: false, fn: () => {} };
+        item.fn = () => {
+          if (item.done || this.readyState !== 1) return;
+          item.done = true;
           const shifted = shiftProviderTimes(this.provider, m.m, this.shiftSec ?? 0);
           this.dispatch("message", new MessageEvent("message", { data: JSON.stringify(shifted) }));
-        });
+        };
+        this.pending.push(item);
+        this.schedule(last, item.fn);
       }
       if (serverClose) {
         this.schedule(Math.max(last, at(serverClose.t)), () =>
@@ -244,12 +259,40 @@ function installFakeSockets(lines: Line[], meta: any): void {
 
     send(data: unknown) {
       if (this.readyState !== 1) return;
-      if (typeof data !== "string" && this.shiftSec == null) {
-        const now = rec.currentChunkStart();
+      if (typeof data === "string") {
+        this.control(data);
+        return;
+      }
+      if (this.shiftSec == null) {
+        // The transport records the exact sample it is sending (it may be
+        // flushing audio captured earlier); fall back to the current chunk.
+        const now = rec.lastSentStart(this.provider) ?? rec.currentChunkStart();
         const was = recordedFirstSent[this.provider];
         this.shiftSec = now != null && was != null ? (was - now) / sr : 0;
         rec.log("replay.rebase", { provider: this.provider, recordedFirstSent: was, nowFirstSent: now, shiftSec: this.shiftSec });
       }
+    }
+
+    /** End-of-stream from the app: deliver what the recording still holds, then finish like the provider. */
+    private control(text: string) {
+      let msg: any = null;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      const eos =
+        (this.provider === "speechmatics" && msg?.message === "EndOfStream") ||
+        (this.provider === "deepgram" && msg?.type === "CloseStream");
+      if (!eos) return;
+      rec.log("replay.end-of-stream", { provider: this.provider, undelivered: this.pending.filter((p) => !p.done).length });
+      window.setTimeout(() => {
+        for (const p of this.pending) p.fn();
+        if (this.provider === "speechmatics") {
+          this.dispatch("message", new MessageEvent("message", { data: JSON.stringify({ message: "EndOfTranscript" }) }));
+        }
+        this.fireClose(1000, "replay: end of stream");
+      }, 150);
     }
 
     close(code = 1000, reason = "") {
@@ -263,9 +306,10 @@ function installFakeSockets(lines: Line[], meta: any): void {
     const u = String(url);
     const p = providerOf(u);
     if (p) {
-      if (used.has(p)) rec.log("replay.second-socket", { provider: p });
+      const again = used.has(p);
+      if (again) rec.log("replay.second-socket", { provider: p });
       used.add(p);
-      return new ReplaySocket(u, protocols) as unknown as WebSocket;
+      return new ReplaySocket(u, protocols, again) as unknown as WebSocket;
     }
     return new RealWS(url, protocols);
   } as unknown as typeof WebSocket;
