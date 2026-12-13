@@ -57,6 +57,38 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Branch 
 
 Cause: network, not the app or the dev server. ProtonVPN was on, and TCP connect to Supabase, Deepgram and Speechmatics took 0.7–1.1 s. The edge-function token fetch took 3–21 s and the provider sockets 1.5 s to never. The app gives the user no warning when this happens (Phase 2: connection-health indicator, buffer pre-open audio, timeout/retry). `check:rec` now prints a health line and marks such recordings INVALID (commit 700cd27).
 
+### Test-script recordings, second round (2026-12-13 afternoon, VPN off)
+
+| Recording | Test | Health | Result |
+|---|---|---|---|
+| 2026-12-13T15-14-12-free | T1 again | INVALID: upload stall, lag up to 10.8 s | 28 false `revision`, 1 false word repetition |
+| 2026-12-13T15-26-06-free | T2 | OK | FAIL: 18 false `revision`, 7 pause chips (one "severe") on planned pauses |
+| 2026-12-13T15-27-38-free | T3 | OK | FAIL: 3/3 fillers found, but 5 false `revision`, 1 false block, filler drawn twice |
+| 2026-12-13T15-28-29-free | T4 | OK | FAIL: 3/3 repetitions found on the right words, but 5 false `revision`, 1 false block, 2 extra repetition markers |
+| 2026-12-13T15-33-30-free | T5 | OK (Deepgram heard 3 words) | FAIL: 0/4 sound repetitions; Speechmatics kept "per per per Paris", Bolo ignored it |
+| 2026-12-13T15-34-23-free | T6 | INVALID: Deepgram 1011 timeout | re-record |
+| 2026-12-13T15-34-59-free | T6 | INVALID: missed first 16 s, Deepgram 1011 | re-record |
+| 2026-12-13T15-36-07-free | T7 | INVALID: Deepgram 1011 timeout | re-record |
+| 2026-12-13T15-36-59-free | T7 | INVALID: Deepgram 1011 timeout | re-record |
+| 2026-12-13T15-39-15-free | — | Token fetch failed ("Couldn't reach Bolo's servers"), nothing sent | discard |
+
+The Deepgram error was code 1011 NET-0001 (no audio reached Deepgram for about 10 s), not a quota or credit problem. Deepgram had 15 of 30 daily grants used; every token POST returned 200 (edge logs). The app kept calling send, so the bytes were stuck in the browser's upload buffer: the Wi-Fi uplink stalled, then dropped completely (the last session couldn't reach Supabase at all). Bolo does not reconnect after 1011 and does not warn.
+
+Still to record (stable network, after Phase 2): T6, T7, T8, T9, T10, one Script Mode reading (hypothesis 7), and the Closer call (e), deferred by the user.
+
+### Phase 1 diagnosis (hypotheses)
+
+1. Audio before the socket opens is lost: CONFIRMED. The first audio sent was at 1.5–7.4 s across the valid recordings. `sendAudio` drops audio until the socket is OPEN, and the token edge function alone takes 1.2–3.4 s server-side.
+2. Clock offset: PARTLY CONFIRMED. Deepgram words are placed within 16–65 ms; Speechmatics words are drawn 216–472 ms early in every recording (the pin is taken at socket open, before Speechmatics' first audio).
+3. Interim revisions create false events: CONFIRMED, the biggest cause. Rule E of `deepgramDisfluency.ts` tags any word whose interim text changed as a revision: 56/64 false alarms in the valid tests (88%), 27–28 per fluent T1 reading.
+4. Gap events attached to words: CONFIRMED. Blocks land on the following word ("And", "Per", "was", "we") instead of the gap.
+5. DSP fires on silence/pauses: PARTLY CONFIRMED. On mic-start silence and sentence pauses (recording a, T1), but only 1 DSP false alarm in the valid T2–T5. Most block false alarms come from rule F (isSpeaking checked when the final arrives) and word tags, not the DSP.
+6. Provider erases stutters: CONFIRMED for sound repetitions and prolongations. Deepgram heard 3 words of T5; "brother", "cat" and "Sunday" are gone in both providers. Whole-word repetitions survive (T4 3/3). Speechmatics keeps some part-words ("per per per Paris") that Bolo does not use.
+7. Script matcher skips: CONFIRMED in code (LOOKAHEAD 3 marks the words in between as skipped; scriptCorrelation transfers by best temporal overlap). No Script Mode recording yet.
+8. Late finals lost at Stop: CONFIRMED. No EndOfStream/CloseStream is sent. In 3 of 6 valid recordings the last words never became final ("I said three times right now, and it didn't", "the", "mat").
+
+Also found: up to 4 markers on one moment; fillers drawn twice (tag + token); ordinary planned pauses coloured as hesitation/awkward/severe; network fragility (no buffering of unsent audio, no reconnect after a Deepgram 1011, no connection warning; Speechmatics audio is sent as float32, twice the bandwidth needed).
+
 ## Phase 3 direction (decided by the user, 2026-12-10)
 - Silence alone is never a block. A pause is a pause unless there is evidence of struggle (e.g. a tense or abrupt onset after the gap, partial sound attempts, or the provider marking a fragment).
 - One moment = one event = one marker. A single fused event model; delete the separate chip systems that each draw their own marker for the same interval.

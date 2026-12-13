@@ -68,6 +68,8 @@ for (const p of ["deepgram", "speechmatics"] as const) {
   const sent = meta.firstSentSample?.[p];
   const share = sent == null ? 0 : 1 - sent / (meta.samples || 1);
   health.push(`${p} token ${connect != null && create != null ? f((create - connect) / 1000, 1) : "—"} s, ready ${ready != null ? `${f(ready / 1000, 1)} s` : "never"}, ${Math.round(share * 100)}% of audio sent`);
+  const dropped = lines.find((l) => l.k === `ws.${p}.close` && l.code === 1011);
+  if (dropped) problems.push(`${p} timed out at ${f(dropped.a / timing.sr, 1)} s (no audio reached it for ~10 s: upload stall)`);
   if (sent == null) problems.push(`${p} never received audio`);
   else if (share < 0.75) problems.push(`${p} missed the first ${f(sent / timing.sr, 1)} s`);
 }
