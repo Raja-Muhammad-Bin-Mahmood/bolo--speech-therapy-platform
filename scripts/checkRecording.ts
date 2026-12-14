@@ -21,7 +21,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appTokens, eventOrigin, labelsFromAuto, parseLines, providerWords, recTiming, type AutoLabels, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
 import { afterStopMoments, appMoments, countBy, evaluateLabels, liveMomentIds, normWord } from "../src/lib/debug/evaluate";
-import { testScript } from "../src/lib/debug/testScripts";
+import { cleanScript, testScript } from "../src/lib/debug/testScripts";
 import { wavSamples } from "../src/lib/passAcoustics";
 import { alignScript, momentsOnScript, type SpokenWord } from "../src/lib/scriptAlign";
 import { scriptWordMatches } from "../src/lib/scriptWordMatch";
@@ -176,7 +176,10 @@ if (idsKept) {
 let scriptCheck: Record<string, unknown> | null = null;
 const scriptDef = auto?.script ? testScript(auto.script) : null;
 if (scriptDef) {
-  const tokens = scriptDef.words;
+  // the clean script a reader sees (no cues, no scripted stammers); the
+  // answer key's word indices move onto it
+  const clean = cleanScript(scriptDef);
+  const tokens = clean.words;
   const dgW = runWords.deepgram.map((w) => ({ text: w.text, start: w.start, end: w.end }));
   const smOnly = runWords.speechmatics
     .filter((w) => !runWords.deepgram.some((d) => Math.min(w.end, d.end) - Math.max(w.start, d.start) > 0.05))
@@ -207,7 +210,12 @@ if (scriptDef) {
     return state.slice(0, Math.max(0, state.lastIndexOf("read") + 1)).filter((x) => x === "skipped").length;
   })();
   const live = alignScript(tokens, merged);
-  const keyEvents = (auto?.events ?? []).filter((e) => (e as { origin?: string }).origin === "script" && (e as { word?: number }).word != null);
+  const keyAll = (auto?.events ?? [])
+    .filter((e) => (e as { origin?: string }).origin === "script" && (e as { word?: number }).word != null)
+    .map((e) => ({ ...e, word: clean.wordMap[(e as { word: number }).word] ?? null }));
+  // a scripted "um" has no script word: it must be heard as a filler
+  const keyFillers = keyAll.filter((e) => e.type === "interjection").length;
+  const keyEvents = keyAll.filter((e) => e.type !== "interjection" && e.word != null) as unknown as { type: string; word: number }[];
   let after: ReturnType<typeof alignScript> | null = null;
   if (passFile) {
     const off = appTiming.sessionToAudio ?? 0;
@@ -229,12 +237,8 @@ if (scriptDef) {
           .map((x) => ({ ...x, anchor: x.source === "token" ? ("word" as const) : ("gap" as const), start: x.start - offT, end: x.end - offT, wordStart: x.start - offT, wordEnd: x.end - offT }))
       )
     : null;
-  const landed = (e: (typeof keyEvents)[number], a: ReturnType<typeof alignScript>) => {
-    const k = (e as { word: number }).word;
-    const r = a.script[k];
-    return e.type === "interjection" ? r?.state === "read" : (placed?.onWord[k]?.length ?? 0) > 0;
-  };
-  const onWord = after ? keyEvents.filter((e) => landed(e, after!)).length : null;
+  const landed = (e: (typeof keyEvents)[number]) => (placed?.onWord[e.word]?.length ?? 0) > 0;
+  const onWord = after ? keyEvents.filter((e) => landed(e)).length + Math.min(keyFillers, after.stutterLike.fillers) : null;
   const liveMissed = live.script.slice(0, live.frontier).map((x, i) => (x.state === "skipped" || x.state === "uncertain" ? `${tokens[i]}(#${i})` : "")).filter(Boolean);
   scriptCheck = {
     script: scriptDef.id,
@@ -248,19 +252,19 @@ if (scriptDef) {
     afterRead: after ? after.script.filter((x) => x.state === "read").length : null,
     stammersOnWord: onWord,
     stammerWordsMarked: placed ? placed.onWord.filter((x) => x.length).length : null,
-    scriptedStammers: keyEvents.length,
+    scriptedStammers: keyEvents.length + keyFillers,
     afterDeviations: after?.deviations ?? null,
   };
   console.log("");
   console.log(
     `SCRIPT ${scriptDef.id}: ${tokens.length} words · false misses: old matcher ${greedyMisses}, live ${misses(live)} (${live.deviations.uncertain} shown uncertain)` +
-      (after ? `, after Stop ${misses(after)} · scripted stammers on their script word ${onWord}/${keyEvents.length}` : "")
+      (after ? `, after Stop ${misses(after)} · scripted stammers on their script word ${onWord}/${keyEvents.length + keyFillers}` : "")
   );
   if (liveMissed.length) console.log(`  live misses: ${liveMissed.join(" ")}`);
   if (after)
     for (const e of keyEvents) {
-      const k = (e as { word: number }).word;
-      console.log(`  ${e.type} on "${tokens[k]}" (#${k}): ${after.script[k]?.state}${placed?.onWord[k]?.length ? ` + ${placed.onWord[k].map((x) => x.category).join(",")}` : ""}${landed(e, after) ? "" : "  ← not on its word"}`);
+      const k = e.word;
+      console.log(`  ${e.type} on "${tokens[k]}" (#${k}): ${after.script[k]?.state}${placed?.onWord[k]?.length ? ` + ${placed.onWord[k].map((x) => x.category).join(",")}` : ""}${landed(e) ? "" : "  ← not on its word"}`);
     }
 }
 

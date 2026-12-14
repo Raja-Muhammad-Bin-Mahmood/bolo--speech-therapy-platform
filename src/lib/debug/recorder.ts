@@ -22,7 +22,7 @@
  * Replays (lib/debug/replay.ts) write the same files (minus audio.wav) to
  * recordings/<id>/replays/<runId>/ so before/after runs sit side by side.
  */
-import { isDebugUI } from "../debugFlags";
+import { isDebugMode } from "../debugFlags";
 import { encodeWav } from "./wav";
 
 export type RecProvider = "speechmatics" | "deepgram" | "gemini";
@@ -59,7 +59,7 @@ let replayTarget: { id: string; runId: string } | null = null;
 
 export function recorderEnabled(): boolean {
   if (enabledCache == null) {
-    enabledCache = Boolean(import.meta.env?.DEV) && typeof window !== "undefined" && isDebugUI();
+    enabledCache = Boolean(import.meta.env?.DEV) && typeof window !== "undefined" && isDebugMode();
   }
   return enabledCache;
 }

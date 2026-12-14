@@ -86,3 +86,10 @@ test("the review's moments land on the right script word (word, repetition, gap)
   assert.deepEqual(r.onWord[3], [onDown]);
   assert.deepEqual(r.onWord[5], [gap]);
 });
+
+test("the same word transcribed twice (overlapping in time) is one word, not a repetition", () => {
+  const words = say("The rain came down");
+  const a = alignScript(RAIN, [...words, ...words.map((w) => ({ ...w, start: w.start + 0.02, end: w.end - 0.01 }))]);
+  assert.equal(a.stutterLike.repetitions, 0);
+  assert.ok(a.script.slice(0, 4).every((s) => s.state === "read" && s.stammers.length === 0));
+});

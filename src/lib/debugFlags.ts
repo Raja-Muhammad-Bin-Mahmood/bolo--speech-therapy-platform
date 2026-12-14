@@ -11,8 +11,20 @@
 const KEY = "bolo_debug";
 
 export function isDebugUI(): boolean {
+  // ?snap=1 (dev): a replay for screenshots shows the page as users see it
   try {
-    const param = new URLSearchParams(window.location.search).get("debug");
+    if (import.meta.env.DEV && new URLSearchParams(window.location.search).get("snap") === "1") return false;
+  } catch {
+    /* no window */
+  }
+  return isDebugMode();
+}
+
+/** Debug mode itself (the recorder and replays), whatever the UI shows. */
+export function isDebugMode(): boolean {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const param = q.get("debug");
     if (param === "1") localStorage.setItem(KEY, "1");
     if (param === "0") localStorage.removeItem(KEY);
     return localStorage.getItem(KEY) === "1";

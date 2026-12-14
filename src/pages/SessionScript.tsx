@@ -44,6 +44,7 @@ import ScriptPager from "../components/ScriptPager";
 import ReplayBar from "../components/debug/ReplayBar";
 import PaceMeter from "../components/PaceMeter";
 import { SLP_PASSAGES, getRandomPassage, type SLPPassage } from "../data/slpPassages";
+import { cleanScript, testScript } from "../lib/debug/testScripts";
 import { useAudioCapture } from "../hooks/useAudioCapture";
 import { useSpeechmaticsWS } from "../hooks/useSpeechmaticsWS";
 import { useAcousticAnalysis } from "../hooks/useAcousticAnalysis";
@@ -511,7 +512,11 @@ export default function SessionScript() {
   const handleStartRef = useRef(handleStart);
   handleStartRef.current = handleStart;
   const startReplay = useCallback((info: { info: Record<string, any> }) => {
-    const found = SLP_PASSAGES.find((p) => p.id === info.info.passageId);
+    // ?script=T5 (dev): read a Free Practice test recording as Script Mode,
+    // with that test's script as the passage (Phase 4 checks, screenshots)
+    const testId = import.meta.env.DEV ? new URLSearchParams(window.location.search).get("script") : null;
+    const fromTest = testId ? replayPassageFromTest(testId) : null;
+    const found = fromTest ?? SLP_PASSAGES.find((p) => p.id === info.info.passageId);
     if (found) setPassage(found);
     window.setTimeout(() => handleStartRef.current(), 100);
   }, []);
@@ -820,4 +825,11 @@ export default function SessionScript() {
       </div>
     </div>
   );
+}
+
+/** Dev replays: a test script as a passage, as a reader would see it. */
+function replayPassageFromTest(id: string): SLPPassage | null {
+  const t = testScript(id);
+  if (!t) return null;
+  return { id: `test-${t.id}`, title: `${t.id} · ${t.title}`, text: cleanScript(t).text, description: t.expect, targets: [], duration: 20, difficulty: "beginner" };
 }

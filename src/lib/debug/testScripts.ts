@@ -159,3 +159,38 @@ export const TEST_SCRIPTS: TestScript[] = [
 export function testScript(id: string): TestScript | null {
   return TEST_SCRIPTS.find((s) => s.id.toLowerCase() === id.toLowerCase()) ?? null;
 }
+
+/**
+ * The script as a reader would see it in Script Mode: the test's text
+ * without its cues ([pause], [block], [um]) and without the scripted
+ * stammers ("b-b-brother" → "brother", "Sssunday" → "Sunday", "to, to" →
+ * "to"). `wordMap[i]` is the clean word that test word `i` belongs to (a
+ * dropped "um" maps to null), so the answer key's word indices carry over.
+ */
+export function cleanScript(t: TestScript): { text: string; words: string[]; wordMap: (number | null)[] } {
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9']/g, "");
+  const shown = t.say
+    .replace(/\[(pause[^\]]*|block|um|uh|er)\]\s*/gi, "")
+    .replace(/\b(?:[A-Za-z]+-)+([A-Za-z])/g, "$1")
+    .replace(/\b([a-z])\1{2,}/gi, "$1")
+    .split(/\s+/)
+    .filter(Boolean);
+  // collapse a repeated word into one (first one's case, last one's punctuation)
+  const kept: string[] = [];
+  for (const w of shown) {
+    const prev = kept[kept.length - 1];
+    if (prev && norm(prev) === norm(w)) kept[kept.length - 1] = prev.replace(/[^A-Za-z0-9']+$/, "") + (w.match(/[^A-Za-z0-9']+$/)?.[0] ?? "");
+    else kept.push(w);
+  }
+  // test words → clean words, in order
+  const keptNorm = kept.map(norm);
+  const wordMap: (number | null)[] = [];
+  let k = -1;
+  for (const w of t.words) {
+    const n = norm(w);
+    if (k >= 0 && keptNorm[k] === n) wordMap.push(k);
+    else if (keptNorm[k + 1] === n) wordMap.push(++k);
+    else wordMap.push(null);
+  }
+  return { text: kept.join(" "), words: keptNorm, wordMap };
+}

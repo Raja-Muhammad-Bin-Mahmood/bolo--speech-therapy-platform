@@ -132,7 +132,16 @@ function matches(spoken: string, script: string): { ok: boolean; stammered: bool
 type Move = "read" | "sread" | "sub" | "skip" | "ins";
 
 export function alignScript(scriptTokens: readonly string[], spokenIn: readonly SpokenWord[], opts: { final?: boolean } = {}): ScriptAlignment {
-  const spoken = [...spokenIn].filter((w) => bare(w.text) !== "" || isFragment(w.text)).sort((a, b) => a.start - b.start || a.end - b.end);
+  // The same word twice, overlapping in time, is one word transcribed twice
+  // (two providers, or a final re-sent), never a repetition: a spoken
+  // repetition follows its first copy.
+  const spoken: SpokenWord[] = [];
+  for (const w of [...spokenIn].filter((x) => bare(x.text) !== "" || isFragment(x.text)).sort((a, b) => a.start - b.start || a.end - b.end)) {
+    const dup = spoken.find(
+      (x) => bare(x.text) === bare(w.text) && Math.min(x.end, w.end) - Math.max(x.start, w.start) > 0.5 * Math.min(x.end - x.start, w.end - w.start)
+    );
+    if (!dup) spoken.push(w);
+  }
   const n = spoken.length;
   const m = scriptTokens.length;
   // every spoken × script comparison once (0 unknown, 1 no, 2 read, 3 stammered read)
