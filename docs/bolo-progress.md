@@ -180,6 +180,18 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - test:recordings now scores the after-Stop review: live lanes + the saved ElevenLabs words as the verbatim pass (`check:rec --verbatim elevenlabs`; `--live-only` for the old view). The review screen and the checks share `momentsFromPayload`.
   - Baseline from fresh replays: T1 1/1 FA0, T2 0/0 FA1, T3 4/4 FA6, T4 3/3 FA2, T5 4/4 FA2.
   - Every false alarm is drawn as "possible" (mostly single-lane DSP blocks).
+- **Acoustic rules after Stop** (2026-12-15, `lib/passAcoustics.ts`). The session audio is judged at the verbatim pass's word times:
+  - prolongation: at least 0.5 s of unbroken sound into a word;
+  - block: a mostly silent gap of 3–8 s in mid-phrase (not after `. ? ! , ; :` or a filler);
+  - held word: a word spelled as one sound ("Mm-mm") with sound all the way through is a prolongation;
+  - live blocks join the stammer they overlap, or need a block gap, else they are dropped;
+  - acoustic reports in the gap right before a stammered word join it;
+  - live fillers snap to the pass's copy (within 1 s).
+  - Speech level is measured inside the words, so silent-heavy sessions still work. Findings are computed in the browser from the session WAV and saved with the pass result.
+  - T1–T5, before → after: block FAs 8 → 0, filler FAs 2 → 0, repetition FAs 1 → 1 (T4 "g--"), catches unchanged (8/8 repetitions, 3/3 fillers, 1/1 restart). T1, T2, T3 and T5 now meet their answer keys exactly.
+  - Holdout T6a, T6b, T7 (INVALID recordings, not gated): blocks 0/3 → 3/3, prolongations 2/7 → 5/7, no new block or prolongation FAs.
+  - Across all 17 labelled recordings the rules add 2 possible FAs: a 3.8 s mid-sentence stop in a T1 take and 0.66 s of sound into "meet" in an unlabelled one.
+- **Verbatim pass live run** (2026-12-15, T5 audio, test account): ElevenLabs answered in 9.7 s; zero retention REFUSED (`zeroRetention=false`), the function retried with logging and then deleted the transcript (`storedCopy=true`, `deleted=true`). The user turned off "Improve the models for everyone" in ElevenLabs.
 - Dev: `/debug/review?debug=1&rec=<id>&verbatim=elevenlabs` opens the review from a recording with the saved bake-off words (no provider call). `node scripts/reviewSnapshots.mjs <label>` saves screenshots to `design-snapshots/`. The dev server must be restarted once to serve `verbatim/` files.
 
 ### Bake-off done, manual labelling dropped (user, 2026-12-14)
