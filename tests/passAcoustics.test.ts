@@ -28,10 +28,12 @@ test("a silent 3–8 s gap mid-phrase is a block; after punctuation, a filler, o
   assert.deepEqual(blocks.map((b) => b.afterIndex), [0]);
 });
 
-test("a word spelled as one sound and held throughout replaces the repetition reading", () => {
-  const x = audio(6, [[1, 1.3, 4000], [1.5, 3.2, 3000]]);
-  const f = passFindings([w("cold.", 1, 1.3), w("Mm-mm,", 1.5, 3.2)], energyTrack(x, SR));
+test("a word spelled as one sound and held (one long unbroken stretch) is a prolongation; a broken one isn't", () => {
+  // "Mm-mm,": 2 s held, a 0.6 s break, a short tail (T6)
+  const x = audio(12, [[1, 1.3, 4000], [1.5, 3.5, 3000], [4.1, 4.4, 3000], [6, 6.3, 4000], [6.5, 6.8, 3000], [7.2, 7.5, 3000], [7.9, 8.2, 3000]]);
+  const f = passFindings([w("cold.", 1, 1.3), w("Mm-mm,", 1.5, 4.4), w("so", 6, 6.3), w("m-m-m", 6.5, 8.2)], energyTrack(x, SR));
   assert.ok(f.some((y) => y.replacesRepetition && y.wordIndex === 1));
+  assert.ok(!f.some((y) => y.replacesRepetition && y.wordIndex === 3));
 });
 
 test("a recording too quiet to judge gives nothing, and the WAV reader round-trips", () => {

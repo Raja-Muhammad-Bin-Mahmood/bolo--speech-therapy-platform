@@ -75,9 +75,11 @@ export const BLOCK_MIN_SEC = 3;
 export const BLOCK_MAX_SEC = 8;
 /** a block gap is "mostly silent": at most this share of frames has sound */
 export const BLOCK_MAX_ACTIVE = 0.35;
-/** a held word has sound in at least this share of its frames */
-export const HELD_MIN_ACTIVE = 0.9;
+/** a held word has one unbroken stretch of sound at least this long and
+ *  covering at least HELD_MIN_SHARE of the word (T6 "Mm-mm,": 2.0 s of a
+ *  2.9 s word; a real repetition breaks up: "b-b-brother" peaks at 0.4 s) */
 export const HELD_MIN_SEC = 0.6;
+export const HELD_MIN_SHARE = 0.5;
 
 const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm", "uhm", "umm", "uhh"]);
 const PHRASE_END = /[.?!,;:…]["')\]]*$/;
@@ -206,9 +208,12 @@ export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack,
     if (w.end - w.start < HELD_MIN_SEC || !HELD_SPELLING.test(w.text.trim())) continue;
     const a = Math.ceil(frame(w.start));
     const b = Math.floor(frame(w.end));
-    let active = 0;
-    for (let f = a; f < b; f++) if (loud(f)) active++;
-    if (b > a && active / (b - a) >= HELD_MIN_ACTIVE)
+    let longest = 0;
+    for (let f = a, run = 0; f < b; f++) {
+      run = loud(f) ? run + 1 : 0;
+      longest = Math.max(longest, run);
+    }
+    if (b > a && longest * fs >= HELD_MIN_SEC && longest / (b - a) >= HELD_MIN_SHARE)
       out.push({ type: "prolongation", start: w.start, end: w.end, wordIndex: k, replacesRepetition: true, evidence: `"${w.text}" is one sound held for ${(w.end - w.start).toFixed(1)} s` });
   }
   return out.sort((x, y) => x.start - y.start);

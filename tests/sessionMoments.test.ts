@@ -175,3 +175,19 @@ test("after Stop: a held sound into a word is one prolongation; a live filler sn
   assert.equal(filler[0].word, "um,");
   assert.equal(filler[0].certainty, "likely");
 });
+
+test("a cut-off attempt inside a word-repetition run is part of the run", async () => {
+  const { momentsFromSession } = await import("../src/lib/sessionMoments");
+  const verbatimPassWords = [
+    { text: "want", start: 6.16, end: 6.4 },
+    { text: "to,", start: 6.5, end: 6.66 },
+    { text: "to", start: 7.7, end: 7.86 },
+    { text: "g--", start: 8.04, end: 8.1 },
+    { text: "to", start: 8.34, end: 8.44 },
+    { text: "go", start: 8.5, end: 8.68 },
+    { text: "home.", start: 8.76, end: 9.1 },
+  ];
+  const m = momentsFromSession({ tokens: [], verbatimPassWords });
+  assert.equal(m.filter((x) => x.category === "sound_repetition" || x.category === "fragment").length, 0);
+  assert.ok(m.some((x) => x.category === "word_repetition" && x.sources.some((s) => s.start >= 8.0 && s.end <= 8.2)));
+});

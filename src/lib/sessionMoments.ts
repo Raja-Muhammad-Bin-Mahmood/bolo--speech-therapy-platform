@@ -135,6 +135,8 @@ export interface SessionMoment {
   certainty: MomentCertainty;
 }
 
+/** A cut-off word this close to a word-repetition run belongs to it. */
+const CUT_IN_RUN_SEC = 0.5;
 /** At least this share of a block inside one word puts it on that word. */
 const BLOCK_ON_WORD_SHARE = 0.5;
 /** Word-level events need this share of the event inside the word. */
@@ -294,8 +296,23 @@ export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly
     merged.push(m);
     lastOf.set(m.category, m);
   }
-  for (const m of merged) m.certainty = certaintyOf(m.sources, m.category, opts.afterVerbatimPass);
-  return merged.sort((a, b) => a.start - b.start);
+  // A cut-off attempt inside a word-repetition run ("to, to, g-- to go") is
+  // part of that run, not a moment of its own.
+  const runs = merged.filter((m) => m.category === "word_repetition");
+  const kept: SessionMoment[] = [];
+  for (const m of merged) {
+    const cut = (m.category === "sound_repetition" || m.category === "fragment") && m.anchor === "word" && /[-–—]\W*$/.test(m.word ?? "");
+    const run = cut ? runs.find((r) => m.start <= r.end + CUT_IN_RUN_SEC && m.end >= r.start - CUT_IN_RUN_SEC) : undefined;
+    if (run) {
+      run.sources.push(...m.sources);
+      run.start = Math.min(run.start, m.start);
+      run.end = Math.max(run.end, m.end);
+      continue;
+    }
+    kept.push(m);
+  }
+  for (const m of kept) m.certainty = certaintyOf(m.sources, m.category, opts.afterVerbatimPass);
+  return kept.sort((a, b) => a.start - b.start);
 }
 
 // Highest word index absorbed into a run moment (kept off the public shape).
