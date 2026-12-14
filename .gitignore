@@ -34,3 +34,9 @@ design-snapshots/
 
 # Debug voice recordings (lib/debug/recorder.ts): stay on this laptop, never committed
 recordings/
+
+# Secrets: any env file except the examples
+.env
+.env.*
+!.env.example
+!**/.env.example

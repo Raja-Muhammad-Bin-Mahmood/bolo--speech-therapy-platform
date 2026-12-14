@@ -151,6 +151,23 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - Scoring: `npm run -s score:verbatim`: per source and type, natural vs script (script events only on the 5 regression recordings), right word/gap, false alarms (unanswered candidates left out) incl. T1/T2, timing.
 - Baseline before the bake-off (0 natural labels confirmed yet): script events — Speechmatics sound rep 1/4, word rep 2/3, fillers 1/3; Deepgram sound rep 0/4, word rep 3/3, fillers 3/3; 1 false alarm each.
 
+### Bake-off done, manual labelling dropped (user, 2026-12-14)
+- Keys live only in `.env.local`. `.gitignore` now covers `.env` and `.env.*` (except `.env.example`). A local `.git/hooks/pre-commit` (not committed) refuses env files and any staged line containing a key value from `.env.local`.
+- Ran AssemblyAI + ElevenLabs on all 17 recordings, $0 (free credit and free plan). Gemini skipped.
+- The user will not label the 57 candidates. Instead `npm run -s score:verbatim [-- --write]` builds the answer key automatically and writes `recordings/<id>/autolabels.json`:
+  - script read is detected by alignment (test.json is wrong for 5 recordings), with times from the verbatim words;
+  - natural stammers are confirmed when 2 of AssemblyAI, ElevenLabs and Speechmatics agree; single-source events are marked unsure and left out of the scores;
+  - the user's own answers win.
+- Review-screen answers are now the labels: `rec.reviewAnswer` mirrors That happened / Not right to `recordings/<id>/review-answers.json` (dev server, debug mode). The scorer reads them.
+- Label page: `?t=&t2=` opens at a moment (links for unsure events).
+- `verbatimEvents` additions: prolongations from stretched text ("Sssssunday", "fff-fish", "Sss, Sss, Sunday"); a word cut off and replaced is a revision ("Tues— on Wednesday"); cut-off attempts may span up to 3 s.
+- Results and the architecture recommendation: `docs/detection-research.md` §7. Recommendation: ElevenLabs after Stop, plus acoustic rules for blocks and prolongations; no GPU model yet.
+- Open:
+  - `check:rec` and `test:recordings` still read `labels.json`; switch them to `autolabels.json`;
+  - the review UI doesn't render `moments` yet;
+  - an ElevenLabs edge function needs a deploy and the user's yes;
+  - check ElevenLabs' data-use terms for non-enterprise accounts before production.
+
 ### Direction (decided by the user, 2026-12-10)
 - Silence alone is never a block. A pause is a pause unless there is evidence of struggle (e.g. a tense or abrupt onset after the gap, partial sound attempts, or the provider marking a fragment).
 - One moment = one event = one marker. A single fused event model; delete the separate chip systems that each draw their own marker for the same interval.

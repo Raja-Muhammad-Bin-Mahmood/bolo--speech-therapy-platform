@@ -13,7 +13,10 @@
  *                     verbatim services write ("p-p-paris", "b- brother").
  *   word_repetition   the same whole word in a row ("it's it's", "we we we").
  *   revision          the same 2–4 words again within a few seconds
- *                     ("Most of the … Most of the").
+ *                     ("Most of the … Most of the"), or a word cut off and
+ *                     replaced ("Tues— on Wednesday", "the— actually").
+ *   prolongation      a stretched sound written out: "Sssssunday", "fff-fish",
+ *                     "Sss, Sss, Sunday" (a letter three or more times).
  *   interjection      a filler word (um, uh, er…).
  * A sound repetition targets the word being attempted (`target`) when the
  * transcript has it; otherwise it sits on the fragments.
@@ -25,7 +28,7 @@ export interface VWord {
   end: number;
 }
 
-export type VerbatimType = "sound_repetition" | "word_repetition" | "revision" | "interjection";
+export type VerbatimType = "sound_repetition" | "word_repetition" | "revision" | "prolongation" | "interjection";
 
 export interface VerbatimEvent {
   type: VerbatimType;
@@ -37,7 +40,7 @@ export interface VerbatimEvent {
   /** the words that make up the evidence, as heard */
   heard: string;
   /** "part-word" = a fragment really was transcribed; others are word-level */
-  kind: "part-word" | "hyphenated" | "repeat" | "restart" | "filler";
+  kind: "part-word" | "hyphenated" | "repeat" | "restart" | "filler" | "stretched";
 }
 
 export const norm = (s: string) => s.toLowerCase().replace(/[^a-z']/g, "");
@@ -62,6 +65,11 @@ const SHORT_REAL = /^(car|cat|sat|sun|mat|man|dog|big|red|bad|end|old|eat|run|tr
 /** a piece of a word rather than a word: "p", "ka", "per", "puh" */
 export const isFragment = (a: string) => a.length <= 3 && !COMMON_WORDS.has(a) && !SHORT_REAL.test(a);
 
+/** a letter written three or more times in a row: "sss", "sssunday", "mmmy" */
+export const isStretched = (s: string) => /([a-z])\1\1/.test(norm(s));
+/** "sss", "fff": nothing but one stretched letter */
+const stretchOnly = (s: string) => /^([a-z])\1{2,}$/.test(norm(s));
+
 const startsLike = (frag: string, word: string) => {
   const f = norm(frag);
   const w = norm(word);
@@ -78,25 +86,49 @@ export function verbatimEvents(wordsIn: readonly VWord[]): VerbatimEvent[] {
       out.push({ type: "interjection", start: ws[i].start, end: ws[i].end, target: ws[i], heard: raw, kind: "filler" });
       continue;
     }
-    // hyphenated in one token: "p-p-paris", "st-st-start"
+    // hyphenated in one token: "p-p-paris", "st-st-start" ("fff-fish" is stretched)
     const parts = raw.toLowerCase().split("-").map(norm).filter(Boolean);
     if (parts.length >= 2 && parts.slice(0, -1).every((p) => startsLike(p, parts.at(-1)!) || p === parts.at(-1))) {
-      out.push({ type: "sound_repetition", start: ws[i].start, end: ws[i].end, target: ws[i], heard: raw, kind: "hyphenated" });
+      const stretched = parts.slice(0, -1).some(stretchOnly);
+      out.push({ type: stretched ? "prolongation" : "sound_repetition", start: ws[i].start, end: ws[i].end, target: ws[i], heard: raw, kind: stretched ? "stretched" : "hyphenated" });
+      continue;
+    }
+    // a stretched sound: "Sssssunday" in one token, or "Sss, Sss, Sunday"
+    if (isStretched(raw) && !FILLERS.has(a)) {
+      if (!stretchOnly(raw)) {
+        out.push({ type: "prolongation", start: ws[i].start, end: ws[i].end, target: ws[i], heard: raw, kind: "stretched" });
+        continue;
+      }
+      let j = i;
+      while (j + 1 < ws.length && stretchOnly(ws[j + 1].text) && ws[j + 1].start - ws[j].end < 3) j++;
+      const next = ws[j + 1];
+      const target = next && next.start - ws[j].end < 3 && firstSound(a) === firstSound(next.text) && !stretchOnly(next.text) ? next : null;
+      out.push({
+        type: "prolongation",
+        start: ws[i].start,
+        end: target ? target.end : ws[j].end,
+        target,
+        heard: ws.slice(i, target ? j + 2 : j + 1).map((w) => w.text).join(" "),
+        kind: "stretched",
+      });
+      i = target ? j + 1 : j;
       continue;
     }
     // a cut-off token ("b-", "pa—") followed by the word it starts
     if (/[-—]$/.test(raw) && a) {
       let j = i;
-      while (j + 1 < ws.length && /[-—]$/.test(ws[j + 1].text.trim()) && ws[j + 1].start - ws[j].end < 1.5) j++;
+      while (j + 1 < ws.length && /[-—]$/.test(ws[j + 1].text.trim()) && ws[j + 1].start - ws[j].end < 3) j++;
       const next = ws[j + 1];
-      const target = next && next.start - ws[j].end < 1.5 && startsLike(a, next.text) ? next : null;
+      const target = next && next.start - ws[j].end < 3 && startsLike(a, next.text) ? next : null;
+      // abandoned and replaced ("Tues— on Wednesday", "the— actually"): a restart
+      const abandoned = !target && j === i && (a.length >= 3 || COMMON_WORDS.has(a));
       out.push({
-        type: "sound_repetition",
+        type: abandoned ? "revision" : "sound_repetition",
         start: ws[i].start,
         end: target ? target.end : ws[j].end,
         target,
         heard: ws.slice(i, target ? j + 2 : j + 1).map((w) => w.text).join(" "),
-        kind: "hyphenated",
+        kind: abandoned ? "restart" : "hyphenated",
       });
       i = target ? j + 1 : j;
       continue;

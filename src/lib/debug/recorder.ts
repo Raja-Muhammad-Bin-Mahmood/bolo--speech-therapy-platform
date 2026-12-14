@@ -105,6 +105,7 @@ export function begin(mode: string, sessionId: string, info: Record<string, unkn
     ended: false,
   };
   for (const k of Object.keys(lastSent)) delete lastSent[k as RecProvider];
+  if (!replayTarget) rememberRecording(sessionId, id);
   line("begin", { mode, sessionId, info, replay: replayTarget ?? null, ua: navigator.userAgent });
 }
 
@@ -234,6 +235,71 @@ export function tapList<T>(name: string, list: readonly T[], key: (item: T, i: n
   const removed = [...prev.keys()].filter((k) => !next.has(k));
   s.tapState.set(name, next);
   if (changed.length || removed.length) line(`tap.${name}`, { changed, removed });
+}
+
+// ─── Review answers become labels ───────────────────────────────────────
+// The review screen's "That happened" / "Not right" answers are the labels
+// for a recorded session: each answer is written to
+// recordings/<id>/review-answers.json (dev server, debug mode only).
+
+const SESSION_MAP_KEY = "bolo.debug.recordingBySession";
+
+function sessionMap(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(SESSION_MAP_KEY) ?? "{}") as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function rememberRecording(sessionId: string, recordingId: string): void {
+  try {
+    const m = sessionMap();
+    m[sessionId] = recordingId;
+    const keys = Object.keys(m);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete m[k];
+    localStorage.setItem(SESSION_MAP_KEY, JSON.stringify(m));
+  } catch {
+    // storage full or blocked: answers just aren't mirrored
+  }
+}
+
+export interface ReviewAnswer {
+  eventId: string;
+  tokenId: string;
+  type: string;
+  word: string;
+  /** session clock ms (audio time = timeMs/1000 + timing.sessionToAudio) */
+  timeMs: number;
+  source: string;
+  status: string;
+  at: string;
+}
+
+const answersByRec = new Map<string, Map<string, ReviewAnswer>>();
+
+/** Mirror one review answer into the session's recording, if it has one. */
+export async function reviewAnswer(sessionId: string, a: Omit<ReviewAnswer, "at">): Promise<void> {
+  if (!recorderEnabled()) return;
+  const id = sessionMap()[sessionId];
+  if (!id) return;
+  try {
+    let m = answersByRec.get(id);
+    if (!m) {
+      m = new Map();
+      const r = await fetch(`/__bolo/recordings/${encodeURIComponent(id)}/review-answers.json`);
+      if (r.ok) for (const x of ((await r.json()).answers ?? []) as ReviewAnswer[]) m.set(`${x.tokenId}|${x.source}`, x);
+      answersByRec.set(id, m);
+    }
+    m.set(`${a.tokenId}|${a.source}`, { ...a, at: new Date().toISOString() });
+    await fetch(`/__bolo/recordings/${encodeURIComponent(id)}/review-answers.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version: 1, recordingId: id, sessionId, answers: [...m.values()] }, null, 2),
+    });
+  } catch {
+    // never break the review screen
+  }
 }
 
 /** The payload handed to the review screen. */

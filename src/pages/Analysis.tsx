@@ -51,6 +51,7 @@ import {
 } from "../lib/manualAnnotations";
 import EventReviewList from "../components/EventReviewList";
 import { useSessionSaveState } from "../lib/sessionSaveStatus";
+import * as rec from "../lib/debug/recorder";
 
 // ─── Stat Card ──────────────────────────────────────────────────────────
 
@@ -408,6 +409,15 @@ export default function Analysis() {
       const res = await setEventReviewStatus(account, event, status);
       if (!res.ok || !res.event) return res.error ?? "unknown error";
       const saved = res.event;
+      void rec.reviewAnswer(saved.sessionId, {
+        eventId: saved.id,
+        tokenId: saved.tokenId,
+        type: saved.type,
+        word: saved.word,
+        timeMs: saved.timeMs,
+        source: saved.source,
+        status,
+      });
       const key = (e: OfficialDisfluencyEvent) =>
         `${e.sessionId}|${e.tokenId}|${e.source}`;
       setOfficialEvents((prev) =>

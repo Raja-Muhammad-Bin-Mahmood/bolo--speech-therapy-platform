@@ -91,6 +91,50 @@ Scanner recall on natural stammers: pending (stammers the user adds by hand coun
 
 Per type, after building (Phase 3 step 3), on recordings it was **not** tuned on: precision, recall, right-word/gap rate, false alarms per minute on the fluent controls (T1, T2, T10), boundary error (ms) and live latency, with sample sizes. No single overall accuracy number.
 
+## 7. Verbatim bake-off results (2026-12-14)
+
+All 17 recordings (11.97 min) through AssemblyAI STT-3.7 (`disfluencies: true`, `language_code: en`) and ElevenLabs Scribe v2 (verbatim, word timestamps). Cost $0, covered by the free credit and the free plan. Gemini was skipped. Scored by `npm run -s score:verbatim`, offline.
+
+**Answer key, built automatically (no hand labelling):**
+- **Script events:** each recording is aligned to every test script, and the best match (at least 60 % of the script's words) decides which script was read. test.json was wrong for 5 of the 14 script recordings. The four "11:xx" takes tagged T2–T5 are all the T1 passage, and `15-36-59` (tagged T7) is T8. Event times come from the AssemblyAI and ElevenLabs words. Result: 18 stammer and filler events plus 3 blocks.
+- **Natural stammers:** confirmed when 2 or more of AssemblyAI, ElevenLabs and Speechmatics agree (same type, overlapping time). Confirmed: 26 (10 fillers, 7 sound repetitions, 4 word repetitions, 4 revisions, 1 prolongation). Another 24 come from one source only; they are marked unsure and left out of the scores.
+- The user's own answers win over the automatic key: decisions on the labelling page, and the review screen's That happened / Not right, now mirrored to `recordings/<id>/review-answers.json`.
+
+**Results.** Natural stammers are scored leave-one-out for the three voters: a voter is scored only on events the other two agree on. Blocks are excluded.
+
+| Source | Natural caught | Natural type right | Script caught | Script type right | Script right word | Found by this source alone |
+|---|---|---|---|---|---|---|
+| Speechmatics (live) | 13/18 (72 %) | 72 % | 7/16 (44 %) | 38 % | 38 % | 0 |
+| Deepgram (live) | 13/22 (59 %) | 50 % | 5/10 (50 %) | 50 % | 40 % | 1 |
+| AssemblyAI STT-3.7 | 15/17 (88 %) | 82 % | 14/18 (78 %) | 67 % | 72 % | 5 |
+| ElevenLabs Scribe v2 | 14/14 (100 %) | 93 % | 15/18 (83 %) | 72 % | 67 % | 17 |
+
+- **Sound repetitions:** AssemblyAI and ElevenLabs both catch all 4 scripted ones on the right word ("P-P-P-P-Paris", "c- c- c- cat"). Speechmatics catches 2 of 4; Deepgram catches none of the right type.
+- **Single-source events are mostly real stammers missed by the others, not noise.** Examples: ElevenLabs' "t-t-t-t-t-t-t-t-train" (AssemblyAI just wrote "train"), and "M-m-m-m-mo-mo-most-mostly" on T2 (AssemblyAI wrote it in Devanagari). Of the 23 non-filler single-source events, 11 also have an acoustic candidate. So the 2-of-3 rule undercounts, and ElevenLabs' recall is, if anything, understated.
+- **AssemblyAI language drift:** even with `language_code: en`, it switched to Devanagari in 2 of 17 recordings (20 words). It turned English stammered speech into "म म म म", which lost a real stammer. ElevenLabs transcribed real Hindi words as Hindi, which is correct.
+- **Prolongations (6 scripted):** text catches only extreme ones. AssemblyAI wrote "Sssssssunday" and ElevenLabs "Sss, Sss," / "fff-fish". Each caught 3 of 6, but only 1 of 6 with the right type. The acoustic scanner flagged 3 of 6.
+- **Blocks (3 scripted):** the verbatim word times show a gap of at least 0.5 s at 3 of 3. But relaxed pauses on T2 show the same gap (1–2 of 3), so text can't tell a block from a pause. The acoustic scanner flagged 1 of 3.
+- **Word timing:** there are no hand-timed words, so this measures agreement only. Each source's word start against the median of the others: Speechmatics 60 ms, AssemblyAI 67 ms, ElevenLabs 69 ms, Deepgram 106 ms. Within 100 ms: 46–75 %.
+- **Speed:** ElevenLabs takes 1–2 s per recording, AssemblyAI about 5.5 s (upload, then polling).
+- **Limits:** small samples (26 natural, 18 scripted, 3 blocks, 6 prolongations). The voters are also being scored, which is why leave-one-out is used.
+
+### Recommended architecture (after the bake-off)
+
+1. **Live (during the session):** current providers, conservative. Speechmatics part-words (the verbatim lane), whole-word repetitions from either provider, and fillers. No live blocks. Pauses stay pauses.
+2. **After Stop:** ElevenLabs Scribe v2 on the session audio, called from an edge function (key server-side). Then the same rules (`verbatimEvents`) and the same vote with Speechmatics' live words:
+   - 2 sources agree: shown as a suggestion;
+   - ElevenLabs alone: shown as "possible".
+   
+   AssemblyAI is the fallback (similar recall, better per-attempt timing, deletion on request), but its language drift is a real risk for this user.
+3. **Blocks and prolongations:** acoustic analysis placed by the verbatim word times:
+   - a word gap becomes a block only with struggle evidence (voicing or tension in the gap, a fragment next to it, an abrupt onset);
+   - a word is a prolongation when it is far longer than expected and holds one steady sound.
+   
+   No ML model yet.
+4. The review screen's That happened / Not right are the labels from now on. They also become the training and test data if a model is ever needed.
+
+**GPU model: not needed yet.** Repetitions, revisions and fillers are covered by verbatim text. Blocks and prolongations have too few examples (3 + 6, all deliberate) to justify a model or to measure one. Build the acoustic rules first; only reconsider a GPU model if they fail on the user's confirmed review answers.
+
 ## Sources
 
 - SEP-28k: [arXiv 2102.12394](https://arxiv.org/abs/2102.12394), [Apple ML research](https://machinelearning.apple.com/research/stuttering-event-detection), [SEP-28k-E (CC BY-NC 4.0)](https://github.com/th-nuernberg/ml-stuttering-events-dataset-extended), [2026 paper stating CC BY-SA 4.0](https://arxiv.org/html/2604.27279)

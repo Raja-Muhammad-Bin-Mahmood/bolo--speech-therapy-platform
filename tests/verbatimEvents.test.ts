@@ -49,3 +49,34 @@ test("Speechmatics part-words become a sound repetition moment on the word, even
   assert.equal(rep[0].word, "Paris");
   assert.ok(rep[0].sources.some((s) => s.lane === "verbatim"));
 });
+
+test("stretched sounds are prolongations, not repetitions", () => {
+  const one = verbatimEvents(seq("Sssssssunday was cold"));
+  assert.deepEqual(one.map((e) => e.type), ["prolongation"]);
+  const hy = verbatimEvents(seq("we had fff-fish"));
+  assert.deepEqual(hy.map((e) => e.type), ["prolongation"]);
+  const run = verbatimEvents(seq("Sss, Sss, Sunday was"));
+  assert.equal(run.length, 1);
+  assert.equal(run[0].type, "prolongation");
+  assert.equal(run[0].target?.text, "Sunday");
+  // ordinary double letters are not stretched
+  assert.equal(verbatimEvents(seq("the coffee was good")).length, 0);
+});
+
+test("cut-off attempts reach a word after a long block", () => {
+  const ws: VWord[] = [
+    { text: "My", start: 2.58, end: 2.8 },
+    { text: "b-", start: 3.03, end: 3.2 },
+    { text: "b-", start: 3.7, end: 3.9 },
+    { text: "brother", start: 5.22, end: 5.6 },
+  ];
+  const e = verbatimEvents(ws);
+  assert.equal(e.length, 1);
+  assert.equal(e[0].target?.text, "brother");
+});
+
+test("a word cut off and replaced is a restart, a cut-off sound is not", () => {
+  assert.deepEqual(verbatimEvents(seq("meet on Tues-- on Wednesday")).map((e) => e.type), ["revision"]);
+  assert.deepEqual(verbatimEvents(seq("I went to the-- actually we drove")).map((e) => e.type), ["revision"]);
+  assert.deepEqual(verbatimEvents(seq("to g-- to go home")).map((e) => e.type), ["sound_repetition"]);
+});

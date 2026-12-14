@@ -101,6 +101,15 @@ export default function LabelRecording() {
 
   // ?rec=<id> opens a recording directly (links from the labelling walkthrough)
   const autoRec = useMemo(() => new URLSearchParams(window.location.search).get("rec"), []);
+  /** ?t=<s>&t2=<s>: open at that moment (links from score:verbatim) */
+  const autoT = useMemo(() => {
+    const q = new URLSearchParams(window.location.search);
+    const t = Number(q.get("t"));
+    if (!q.get("t") || !Number.isFinite(t)) return null;
+    const t2 = Number(q.get("t2"));
+    return [t, Number.isFinite(t2) && t2 > t ? t2 : t + 1] as [number, number];
+  }, []);
+  const skipAutoFocus = useRef(!!autoT);
 
   const load = useCallback(async (id: string) => {
     setStatus("Loading…");
@@ -122,14 +131,20 @@ export default function LabelRecording() {
     setEvents(labels?.events ?? []);
     setNotes(labels?.notes ?? "");
     setDirty(!labels);
-    setView([0, Math.min(10, samples.length / sampleRate)]);
-    setSel(null);
+    const dur = samples.length / sampleRate;
+    if (autoT && id === autoRec) {
+      setView([Math.max(0, autoT[0] - 2), Math.min(dur, autoT[1] + 2)]);
+      setSel(autoT);
+    } else {
+      setView([0, Math.min(10, dur)]);
+      setSel(null);
+    }
     setPlayhead(0);
     setRun("");
     setRunData(null);
     setStatus(labels ? "Loaded saved labels." : "No labels yet: words seeded from the provider. Correct them.");
     setCand(0);
-  }, []);
+  }, [autoT, autoRec]);
 
   useEffect(() => {
     if (local && autoRec) void load(autoRec);
@@ -309,7 +324,11 @@ export default function LabelRecording() {
   );
   const currentId = current?.id;
   useEffect(() => {
-    // focus (and play) each candidate as it comes up
+    // focus (and play) each candidate as it comes up; a ?t= link wins the first time
+    if (current && skipAutoFocus.current) {
+      skipAutoFocus.current = false;
+      return;
+    }
     if (current) focusCand(current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentId]);
