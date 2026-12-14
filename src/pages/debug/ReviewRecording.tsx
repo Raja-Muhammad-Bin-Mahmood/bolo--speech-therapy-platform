@@ -11,6 +11,7 @@
  * provider call, no credit. Without a sign-in the review list (That
  * happened / Not right) stays empty; the transcript markers still show.
  */
+import { passFindingsFromWav } from "../../lib/passAcoustics";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { parseLines, recTiming, reviewPayload, type RecMeta } from "../../lib/debug/recordingModel";
@@ -50,7 +51,10 @@ export default function ReviewRecording() {
           // bake-off words are in audio time; the review works on the session clock
           const off = recTiming(meta, lines).sessionToAudio ?? 0;
           const words = ((await w.json()) as { text: string; start: number; end: number }[]).map((x) => ({ ...x, start: x.start - off, end: x.end - off }));
-          verbatimResult = { provider: passProvider, words, durationSec: meta.durationSec, debug: true };
+          // the acoustic rules from the recording's WAV (audio = session + off)
+          const wav = await fetch(`${base}/audio.wav`);
+          const findings = wav.ok ? passFindingsFromWav(new Uint8Array(await wav.arrayBuffer()), words, off) : [];
+          verbatimResult = { provider: passProvider, words, durationSec: meta.durationSec, debug: true, findings };
         }
       }
       navigate("/analysis?debug=1", { state: { ...payload, debugRecordingId: id, debugVerbatim: verbatimResult } });

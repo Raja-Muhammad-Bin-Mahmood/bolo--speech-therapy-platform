@@ -124,6 +124,41 @@ for (const [id, r] of Object.entries(results)) {
     `| ${r.test} | ${r.found}/${r.expected} (${r.right}) | ${r.falseAlarms}${r.falseAlarmRange[0] !== r.falseAlarmRange[1] ? ` (range ${r.falseAlarmRange[0]}–${r.falseAlarmRange[1]})` : ""} (≤ ${allowed}) | ${r.falseAlarmsPossible ?? "—"} | ${(r.startLostSec ?? 0).toFixed(2)} | ${r.idsLive == null ? "—" : `${r.idsKept}/${r.idsLive}`} | ${problems.length ? `FAIL: ${problems.join("; ")}` : "ok"} | ${labelsPass ? "PASS" : "not yet"} |`
   );
 }
+// Per type, summed over the gated recordings, then over the holdout ones.
+const TYPES = ["block", "prolongation", "repetition", "filler", "restart"];
+function typeTable(title, rs) {
+  const sum = Object.fromEntries(TYPES.map((t) => [t, { expected: 0, found: 0, right: 0, fa: 0 }]));
+  for (const r of rs) for (const [t, v] of Object.entries(r.byType ?? {})) {
+    const x = (sum[t] ??= { expected: 0, found: 0, right: 0, fa: 0 });
+    x.expected += v.expected; x.found += v.found; x.right += v.right; x.fa += v.fa;
+  }
+  console.log("");
+  console.log(`${title}`);
+  console.log("| Type | Found (right) / expected | False alarms |");
+  console.log("|---|---|---|");
+  for (const [t, v] of Object.entries(sum)) console.log(`| ${t} | ${v.found} (${v.right}) / ${v.expected} | ${v.fa} |`);
+}
+typeTable(`By type, ${ids.join(", ").length > 80 ? `${ids.length} gated recordings` : ids.map((i) => results[i].test).join(" ")}:`, Object.values(results));
+
+// Holdout: recordings with scripted blocks and prolongations (T6, T7). They
+// were recorded in bad conditions (check:rec marks them INVALID), so they are
+// reported for the type numbers but never gate the run. Scored on their live
+// run (no replay).
+const HOLDOUT = { "2026-12-13T15-34-23-free": "T6a", "2026-12-13T15-34-59-free": "T6b", "2026-12-13T15-36-07-free": "T7" };
+if (!args.includes("--no-holdout")) {
+  const hs = [];
+  for (const [hid, name] of Object.entries(HOLDOUT)) {
+    if (!existsSync(`recordings/${hid}/autolabels.json`)) continue;
+    const out = sh("npm", ["run", "-s", "check:rec", "--", hid, ...(SCORED === "live" ? [] : ["--verbatim", "elevenlabs"])]);
+    const line = out.split("\n").find((l) => l.startsWith("JSON "));
+    if (!line) continue;
+    const r = JSON.parse(line.slice(5));
+    hs.push(r);
+    console.log(`holdout ${name}: found ${r.found}/${r.expected} (${r.right} right), ${r.falseAlarms} false alarms (${r.falseAlarmsPossible ?? 0} drawn possible)`);
+  }
+  typeTable("By type, holdout T6a T6b T7 (not gated):", hs);
+}
+
 console.log("");
 console.log(failed ? `── ${failed} recording(s) regressed ──` : `── no regressions (${ids.length} recordings) ──`);
 process.exit(failed ? 1 : 0);

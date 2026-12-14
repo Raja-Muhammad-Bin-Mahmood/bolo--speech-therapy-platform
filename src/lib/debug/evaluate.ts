@@ -15,6 +15,7 @@ import type { AcousticEvent } from "../../hooks/useAcousticAnalysis";
 import { confirmedEvents, reviewPayload, type LabelEvent, type LabelType, type LabelWord, type Labels, type ProvWord, type RecLine, type RecTiming } from "./recordingModel";
 import type { TestScript } from "./testScripts";
 import { momentsFromPayload, type SessionMoment } from "../sessionMoments";
+import { energyTrack, passFindings } from "../passAcoustics";
 
 export type Category = LabelType | "fragment" | "other";
 
@@ -102,13 +103,20 @@ function toAppMoments(moments: readonly SessionMoment[], off: number): AppMoment
  * recordings/<id>/verbatim/<provider>.words.json), merged exactly as the
  * review screen merges them (sessionMoments.momentsFromPayload).
  */
-export function afterStopMoments(lines: RecLine[], timing: RecTiming, passWords: readonly { text: string; start: number; end: number }[]): AppMoment[] {
+export function afterStopMoments(
+  lines: RecLine[],
+  timing: RecTiming,
+  passWords: readonly { text: string; start: number; end: number }[],
+  /** the recording's audio (audio clock): enables the acoustic rules */
+  audio?: { samples: Int16Array; sampleRate: number }
+): AppMoment[] {
   const p0 = reviewPayload(lines);
   const p = p0?.speech ?? p0;
   if (!p) return [];
   const off = timing.sessionToAudio ?? 0;
   const words = passWords.map((w) => ({ text: w.text, start: w.start - off, end: w.end - off }));
-  return toAppMoments(momentsFromPayload(p, { verbatimPassWords: words }), off);
+  const findings = audio ? passFindings(words, energyTrack(audio.samples, audio.sampleRate), off) : undefined;
+  return toAppMoments(momentsFromPayload(p, { verbatimPassWords: words, passFindings: findings }), off);
 }
 
 export function appMoments(lines: RecLine[], timing: RecTiming): AppMoment[] {

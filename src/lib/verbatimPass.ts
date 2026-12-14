@@ -12,8 +12,12 @@
 import { SUPABASE_URL } from "./supabase";
 import { describeProviderFailure, NETWORK_MESSAGE, ProviderAccessError, SIGN_IN_MESSAGES, userAccessToken } from "./providerAccess";
 import type { VerbatimResult } from "../../supabase/functions/_shared/verbatimTranscript";
+import { passFindingsFromWav, type PassFinding } from "./passAcoustics";
 
-export type VerbatimPassResult = VerbatimResult & { debug?: boolean };
+/** The pass's words plus the acoustic rules judged at their times
+ *  (lib/passAcoustics), computed here from the same WAV: the audio itself
+ *  is never stored, so a reload reuses the saved findings. */
+export type VerbatimPassResult = VerbatimResult & { debug?: boolean; findings?: PassFinding[] };
 
 export const VERBATIM_NOTICE = "Your recording is sent to ElevenLabs to find stammers.";
 const CONSENT_KEY = "bolo.verbatimPass.consent";
@@ -47,7 +51,7 @@ export function savedVerbatimPassResult(sessionId: string): VerbatimPassResult |
 
 function saveVerbatimPassResult(sessionId: string, r: VerbatimPassResult): void {
   try {
-    localStorage.setItem(RESULT_KEY(sessionId), JSON.stringify({ provider: r.provider, words: r.words, durationSec: r.durationSec }));
+    localStorage.setItem(RESULT_KEY(sessionId), JSON.stringify({ provider: r.provider, words: r.words, durationSec: r.durationSec, findings: r.findings }));
   } catch {
     // too big or blocked: the review just can't be reloaded without a resend
   }
@@ -79,6 +83,12 @@ export async function runVerbatimPass(sessionId: string, wav: Uint8Array): Promi
     throw new ProviderAccessError(d.kind, d.message, res.status, typeof body?.class === "string" ? body.class : null);
   }
   const result = body as VerbatimPassResult;
+  // The session WAV starts at the session clock's t = 0, like the words.
+  try {
+    result.findings = passFindingsFromWav(wav, result.words);
+  } catch {
+    result.findings = [];
+  }
   saveVerbatimPassResult(sessionId, result);
   return result;
 }

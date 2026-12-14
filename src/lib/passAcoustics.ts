@@ -1,0 +1,222 @@
+/**
+ * BOLO — acoustic rules after Stop, placed by the verbatim pass's word times.
+ *
+ * The verbatim pass (ElevenLabs) gives every word a start and end. Between
+ * two words there is a gap, and the session audio says what is in it:
+ *
+ *   prolongation  sound that runs without a break for at least
+ *                 PROLONG_MIN_SEC straight into the next word ("sss…Sunday",
+ *                 "fff…fish", "mmm…my"): the word's first sound held. Placed
+ *                 on that word.
+ *   block         a mostly silent gap of BLOCK_MIN_SEC to BLOCK_MAX_SEC in
+ *                 mid-phrase (the word before has no . ? ! , ; : and isn't a
+ *                 filler): stuck before the word. Placed in the gap. Shorter
+ *                 silences can't be told from reading pauses by timing, and
+ *                 much longer ones are thinking pauses (T2's 11 s), so both
+ *                 are left alone.
+ *   held word     a word the pass spelled as one sound repeated ("Mm-mm",
+ *                 "sss-sss") with sound all the way through: that is one
+ *                 held sound, a prolongation, not a repetition.
+ *
+ * The live acoustic lane's blocks are then judged against the same words
+ * (sessionMoments.judgeLiveBlocks): a block that overlaps a stammer the pass
+ * found is part of that moment; a block in any other place must sit in a
+ * gap this file calls a block, or it is dropped.
+ *
+ * Measured on the user's recordings (Dec 2026, scratchpad gap survey): every
+ * labelled gap prolongation had ≥ 0.52 s of unbroken sound into the word; no
+ * fluent word in T1–T5 had more than 0.38 s (the "sh" of "She"). The three
+ * scripted T7 blocks are silent mid-phrase gaps of 3.3–5.3 s.
+ *
+ * Pure: no DOM, no Web Audio. Times are seconds on the clock of the words;
+ * `offsetSec` maps word time → audio time (audio = word + offset).
+ */
+
+export interface PassWord {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export interface EnergyTrack {
+  frameSec: number;
+  rms: Float32Array;
+  /** noise floor: the 10th-percentile frame */
+  floor: number;
+  /** frames above this are sound (set from the speech level) */
+  threshold: number;
+  /** false when the recording is too quiet to judge (speech barely above the floor) */
+  usable: boolean;
+}
+
+/** Sound = above the floor by this share of the way up to the speech level. */
+const SOUND_SHARE = 0.08;
+
+export type PassFindingType = "prolongation" | "block";
+
+export interface PassFinding {
+  type: PassFindingType;
+  /** word clock */
+  start: number;
+  end: number;
+  /** prolongation: index (into the words given) of the word it sits on */
+  wordIndex?: number;
+  /** block: index of the word before the gap */
+  afterIndex?: number;
+  /** a held word replaces the pass's own sound-repetition reading of it */
+  replacesRepetition?: boolean;
+  /** short human reason, shown in the marker's title */
+  evidence: string;
+}
+
+export const FRAME_SEC = 0.02;
+export const PROLONG_MIN_SEC = 0.5;
+export const BLOCK_MIN_SEC = 3;
+export const BLOCK_MAX_SEC = 8;
+/** a block gap is "mostly silent": at most this share of frames has sound */
+export const BLOCK_MAX_ACTIVE = 0.35;
+/** a held word has sound in at least this share of its frames */
+export const HELD_MIN_ACTIVE = 0.9;
+export const HELD_MIN_SEC = 0.6;
+
+const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm", "uhm", "umm", "uhh"]);
+const PHRASE_END = /[.?!,;:…]["')\]]*$/;
+/** one continuant sound, repeated or stretched: "Mm-mm", "sss", "Ffff-ff" */
+const HELD_SPELLING = /^([mnslfvzh])\1*(?:-+\1+)*[.,!?…]*$/i;
+
+const norm = (t: string) => t.toLowerCase().replace(/[^a-z']/g, "");
+
+/** Frame energy of 16-bit PCM, with a noise floor and speech level of its own. */
+export function energyTrack(samples: Int16Array | Float32Array, sampleRate: number, frameSec = FRAME_SEC): EnergyTrack {
+  const n = Math.max(1, Math.round(frameSec * sampleRate));
+  const frames = Math.floor(samples.length / n);
+  const rms = new Float32Array(frames);
+  const scale = samples instanceof Float32Array ? 32768 : 1;
+  for (let f = 0; f < frames; f++) {
+    let s = 0;
+    for (let j = f * n; j < (f + 1) * n; j++) {
+      const v = samples[j] * scale;
+      s += v * v;
+    }
+    rms[f] = Math.sqrt(s / n);
+  }
+  const sorted = Array.from(rms).sort((a, b) => a - b);
+  const q = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0);
+  const floor = q(0.1);
+  // Without word times, the loud end of the recording stands in for speech
+  // (passFindings replaces it with the level inside the pass's words).
+  const speech = q(0.9);
+  return { frameSec, rms, floor, threshold: floor + SOUND_SHARE * (speech - floor), usable: speech > 8 * Math.max(floor, 1) };
+}
+
+/** The speech level measured inside the words (75th-percentile frame):
+ *  right even when most of the session is silence. */
+function withWordLevel(track: EnergyTrack, words: readonly PassWord[], offsetSec: number): EnergyTrack {
+  const inWords: number[] = [];
+  for (const w of words)
+    for (let f = Math.ceil((w.start + offsetSec) / track.frameSec); f < Math.floor((w.end + offsetSec) / track.frameSec); f++)
+      if (f >= 0 && f < track.rms.length) inWords.push(track.rms[f]);
+  if (inWords.length < 10) return track;
+  inWords.sort((a, b) => a - b);
+  const speech = inWords[Math.floor(inWords.length * 0.75)];
+  return { ...track, threshold: track.floor + SOUND_SHARE * (speech - track.floor), usable: speech > 8 * Math.max(track.floor, 1) };
+}
+
+/** 16-bit mono PCM WAV → samples (null when it isn't one). */
+export function wavSamples(bytes: Uint8Array): { samples: Int16Array; sampleRate: number } | null {
+  if (bytes.length < 44) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (at: number) => String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  let at = 12;
+  let rate = 0;
+  let bits = 0;
+  let channels = 0;
+  while (at + 8 <= bytes.length) {
+    const id = tag(at);
+    const size = dv.getUint32(at + 4, true);
+    if (id === "fmt ") {
+      channels = dv.getUint16(at + 10, true);
+      rate = dv.getUint32(at + 12, true);
+      bits = dv.getUint16(at + 22, true);
+    } else if (id === "data") {
+      if (bits !== 16 || channels !== 1 || !rate) return null;
+      const len = Math.floor(Math.min(size, bytes.length - at - 8) / 2);
+      const out = new Int16Array(len);
+      for (let i = 0; i < len; i++) out[i] = dv.getInt16(at + 8 + i * 2, true);
+      return { samples: out, sampleRate: rate };
+    }
+    at += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/** The rules above, on words sorted by start. */
+export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack, offsetSec = 0): PassFinding[] {
+  const words = [...wordsIn].sort((a, b) => a.start - b.start);
+  const track = withWordLevel(trackIn, words, offsetSec);
+  if (!track.usable) return [];
+  const fs = track.frameSec;
+  const frame = (t: number) => (t + offsetSec) / fs;
+  const loud = (f: number) => f >= 0 && f < track.rms.length && track.rms[f] > track.threshold;
+  const out: PassFinding[] = [];
+
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    const prevEnd = k > 0 ? words[k - 1].end : 0;
+    const f0 = Math.max(0, Math.ceil(frame(prevEnd)));
+    const f1 = Math.floor(frame(w.start));
+    if (f1 <= f0) continue;
+
+    // Prolongation: unbroken sound up to the word's start.
+    let run = 0;
+    for (let f = f1 - 1; f >= f0 && loud(f); f--) run++;
+    if (run * fs >= PROLONG_MIN_SEC) {
+      out.push({
+        type: "prolongation",
+        start: w.start - run * fs,
+        end: w.end,
+        wordIndex: k,
+        evidence: `${(run * fs).toFixed(1)} s of unbroken sound into "${w.text}"`,
+      });
+      continue;
+    }
+
+    // Block: a long, mostly silent gap in mid-phrase.
+    if (k === 0) continue;
+    const prev = words[k - 1];
+    const gap = w.start - prev.end;
+    if (gap < BLOCK_MIN_SEC || gap > BLOCK_MAX_SEC) continue;
+    if (PHRASE_END.test(prev.text.trim()) || FILLERS.has(norm(prev.text))) continue;
+    let active = 0;
+    for (let f = f0; f < f1; f++) if (loud(f)) active++;
+    if (active / (f1 - f0) > BLOCK_MAX_ACTIVE) continue;
+    out.push({
+      type: "block",
+      start: prev.end,
+      end: w.start,
+      afterIndex: k - 1,
+      evidence: `${gap.toFixed(1)} s of silence mid-phrase before "${w.text}"`,
+    });
+  }
+
+  // Held words: one sound spelled out, with sound all the way through.
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    if (w.end - w.start < HELD_MIN_SEC || !HELD_SPELLING.test(w.text.trim())) continue;
+    const a = Math.ceil(frame(w.start));
+    const b = Math.floor(frame(w.end));
+    let active = 0;
+    for (let f = a; f < b; f++) if (loud(f)) active++;
+    if (b > a && active / (b - a) >= HELD_MIN_ACTIVE)
+      out.push({ type: "prolongation", start: w.start, end: w.end, wordIndex: k, replacesRepetition: true, evidence: `"${w.text}" is one sound held for ${(w.end - w.start).toFixed(1)} s` });
+  }
+  return out.sort((x, y) => x.start - y.start);
+}
+
+/** Convenience: findings straight from the session WAV. */
+export function passFindingsFromWav(wav: Uint8Array, words: readonly PassWord[], offsetSec = 0): PassFinding[] {
+  const pcm = wavSamples(wav);
+  if (!pcm) return [];
+  return passFindings(words, energyTrack(pcm.samples, pcm.sampleRate), offsetSec);
+}

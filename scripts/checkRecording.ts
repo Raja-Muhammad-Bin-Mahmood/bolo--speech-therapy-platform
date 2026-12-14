@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { appTokens, eventOrigin, labelsFromAuto, parseLines, providerWords, recTiming, type AutoLabels, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
 import { afterStopMoments, appMoments, countBy, evaluateLabels, liveMomentIds, normWord } from "../src/lib/debug/evaluate";
 import { testScript } from "../src/lib/debug/testScripts";
+import { wavSamples } from "../src/lib/passAcoustics";
 
 const root = process.cwd();
 const recRoot = join(root, "recordings");
@@ -52,7 +53,10 @@ const liveMoments = appMoments(appLines, appTiming);
 const passProvider = flag("--verbatim");
 const passFile = passProvider ? join(dir, "verbatim", `${passProvider}.words.json`) : null;
 if (passFile && !existsSync(passFile)) throw new Error(`no ${passProvider} verbatim words for ${id} (npm run bakeoff first)`);
-const moments = passFile ? afterStopMoments(appLines, appTiming, JSON.parse(readFileSync(passFile, "utf8"))) : liveMoments;
+// The acoustic rules need the audio: the recording's own WAV (a replay
+// plays the same file). --no-pass-acoustics scores without them.
+const passAudio = passFile && !args.includes("--no-pass-acoustics") ? wavSamples(new Uint8Array(readFileSync(join(dir, "audio.wav")))) ?? undefined : undefined;
+const moments = passFile ? afterStopMoments(appLines, appTiming, JSON.parse(readFileSync(passFile, "utf8")), passAudio) : liveMoments;
 
 const f = (x: number | null | undefined, d = 2) => (x == null ? "—" : x.toFixed(d));
 console.log(`Recording ${id} (${meta.mode}, ${f(meta.durationSec, 1)} s)${run ? ` · app output from replay ${run}` : ""} · scoring ${passProvider ? `after Stop (live + ${passProvider} verbatim pass)` : "live only"}`);
@@ -196,6 +200,16 @@ if (truth) {
         right,
         falseAlarms: r.falseAlarms.length,
         falseAlarmsPossible: r.falseAlarms.filter((m) => m.certainty === "possible").length,
+        byType: (() => {
+          // user-facing groups: blocks, prolongations, repetitions, fillers, restarts
+          const g = (c: string) => (c === "sound_repetition" || c === "word_repetition" || c === "phrase_repetition" || c === "repetition" ? "repetition" : c === "interjection" || c === "filler" ? "filler" : c === "revision" ? "restart" : c);
+          const t: Record<string, { expected: number; found: number; right: number; fa: number }> = {};
+          const at = (k: string) => (t[k] ??= { expected: 0, found: 0, right: 0, fa: 0 });
+          for (const h of r.hits) { const x = at(g(h.expected.type)); x.expected++; x.found++; if (h.placement === "right") x.right++; }
+          for (const m of r.misses) at(g(m.type)).expected++;
+          for (const m of r.falseAlarms) at(g(m.category)).fa++;
+          return t;
+        })(),
         falseAlarmsByType: r.falseAlarms.reduce<Record<string, number>>((a, m) => ((a[m.category] = (a[m.category] ?? 0) + 1), a), {}),
         idsKept: idsKept?.kept ?? null,
         idsLive: idsKept?.live ?? null,

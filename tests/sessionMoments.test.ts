@@ -117,7 +117,61 @@ test("after Stop the verbatim-pass words are the transcript and live lanes attac
   const filler = m.find((x) => x.category === "interjection");
   assert.equal(filler?.certainty, "likely"); // verbatim pass + Deepgram's tag agree
   assert.ok(filler?.sources.some((s) => s.lane === "token") && filler?.sources.some((s) => s.lane === "verbatimPass"));
-  const block = m.find((x) => x.category === "block");
-  assert.equal(block?.anchor, "gap");
-  assert.equal(block?.certainty, "possible"); // silence alone is never a sure block
+  // a live block in a 2.7 s gap right after a filler isn't a block once the
+  // pass's words are known (lib/passAcoustics: 3–8 s, mid-phrase)
+  assert.equal(m.find((x) => x.category === "block"), undefined);
+});
+
+test("after Stop: live blocks join the stammer they sit in, or need a silent mid-phrase gap", async () => {
+  const { momentsFromSession } = await import("../src/lib/sessionMoments");
+  const words = [
+    { text: "lives", start: 5.78, end: 6.0 },
+    { text: "in", start: 6.04, end: 6.14 },
+    { text: "P-P-P-P-Paris.", start: 6.3, end: 9.74 },
+    { text: "The", start: 10.58, end: 10.7 },
+    { text: "a", start: 12.0, end: 12.1 },
+    { text: "coffee", start: 16.7, end: 17.1 },
+  ];
+  const dspEvents = [
+    { type: "block", startTime: 7.91, endTime: 8.64 }, // inside the repetition
+    { type: "block", startTime: 9.56, endTime: 10.57 }, // just after it
+    { type: "block", startTime: 10.2, endTime: 10.5 }, // in the short gap after the sentence: no
+    { type: "block", startTime: 13.0, endTime: 15.0 }, // in a 4.6 s silent gap: yes
+  ];
+  const passFindings = [{ type: "block" as const, start: 12.1, end: 16.7, afterIndex: 4, evidence: "4.6 s of silence" }];
+  const m = momentsFromSession({ tokens: [], verbatimPassWords: words, dspEvents, passFindings });
+  const rep = m.filter((x) => x.category === "sound_repetition");
+  assert.equal(rep.length, 1);
+  assert.ok(rep[0].sources.some((s) => s.lane === "dsp" && s.absorbed));
+  assert.equal(rep[0].certainty, "possible"); // absorbed reports don't count as a second lane
+  const blocks = m.filter((x) => x.category === "block");
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].anchor, "gap");
+  assert.equal(blocks[0].afterIndex, 4);
+  assert.equal(blocks[0].certainty, "likely"); // silence at the word times + the live acoustic lane
+});
+
+test("after Stop: a held sound into a word is one prolongation; a live filler snaps to the pass's word", async () => {
+  const { momentsFromSession } = await import("../src/lib/sessionMoments");
+  const tok = (word: string, s: number, e: number, type?: string) => ({ word, startTimeMs: s, endTimeMs: e, source: "deepgram", ...(type ? { disfluency: { type } } : {}) });
+  const words = [
+    { text: "cold.", start: 6.2, end: 6.6 },
+    { text: "Mm-mm,", start: 6.72, end: 9.66 },
+    { text: "my", start: 10.2, end: 10.56 },
+    { text: "um,", start: 12.0, end: 12.4 },
+    { text: "friend", start: 14.0, end: 14.3 },
+  ];
+  const passFindings = [
+    { type: "prolongation" as const, start: 9.66, end: 10.56, wordIndex: 2, evidence: "0.5 s into my" },
+    { type: "prolongation" as const, start: 6.72, end: 9.66, wordIndex: 1, replacesRepetition: true, evidence: "held" },
+  ];
+  const m = momentsFromSession({ tokens: [tok("um", 12900, 12950, "filler")], verbatimPassWords: words, passFindings });
+  assert.equal(m.filter((x) => x.category === "sound_repetition").length, 0);
+  const pro = m.filter((x) => x.category === "prolongation");
+  assert.equal(pro.length, 1);
+  assert.equal(pro[0].word, "Mm-mm,");
+  const filler = m.filter((x) => x.category === "interjection");
+  assert.equal(filler.length, 1);
+  assert.equal(filler[0].word, "um,");
+  assert.equal(filler[0].certainty, "likely");
 });

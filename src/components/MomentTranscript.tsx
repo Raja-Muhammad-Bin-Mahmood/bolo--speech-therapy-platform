@@ -46,12 +46,14 @@ const LANE_NAMES: Record<MomentLane, string> = {
   tag: "Speechmatics tag",
   dsp: "sound analysis",
   pause: "pause timing",
+  passTiming: "sound at the word times",
   manual: "you",
 };
 
 function why(m: SessionMoment): string {
   const lanes = [...new Set(m.sources.map((s) => LANE_NAMES[s.lane]))];
-  return `${NAMES[m.category] ?? m.category}: ${m.certainty === "possible" ? "possible, " : ""}found by ${lanes.join(" + ")}`;
+  const evidence = [...new Set(m.sources.map((s) => s.evidence).filter(Boolean))];
+  return `${NAMES[m.category] ?? m.category}: ${m.certainty === "possible" ? "possible, " : ""}found by ${lanes.join(" + ")}${evidence.length ? ` (${evidence.join("; ")})` : ""}`;
 }
 
 interface Props {

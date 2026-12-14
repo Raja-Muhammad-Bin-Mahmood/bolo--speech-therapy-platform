@@ -25,6 +25,7 @@
  */
 import { verbatimEvents, type VWord } from "./verbatimEvents";
 import { mergeAcousticEvents } from "./mergeAcousticEvents";
+import type { PassFinding } from "./passAcoustics";
 import type { AcousticEvent } from "../hooks/useAcousticAnalysis";
 
 export type MomentCategory =
@@ -78,8 +79,10 @@ export function momentCategory(raw: string): MomentCategory {
 /** verbatim = a provider kept a part-word ("per per per Paris"):
  *  src/lib/verbatimEvents.ts on the Speechmatics final words.
  *  verbatimPass = the after-Stop verbatim pass (ElevenLabs Scribe v2, verbatim),
- *  read with the same rules. */
-export type MomentLane = "dsp" | "tag" | "token" | "pause" | "verbatim" | "verbatimPass" | "manual";
+ *  read with the same rules.
+ *  passTiming = the session audio judged at the verbatim pass's word times
+ *  (lib/passAcoustics: held sounds into a word, silent mid-phrase gaps). */
+export type MomentLane = "dsp" | "tag" | "token" | "pause" | "verbatim" | "verbatimPass" | "passTiming" | "manual";
 
 /** How sure Bolo is, shown before the user answers:
  *  likely   two lanes agree, or a provider tagged the word itself;
@@ -96,6 +99,13 @@ export interface MomentSource {
   end: number;
   /** Start (ms) of the word the lane put it on, if any. */
   wordStartMs?: number;
+  /** The lane's own word text (live token lane), when known. */
+  text?: string;
+  /** A live report folded into a stammer the verbatim pass found: shown as
+   *  part of that moment, but not counted as a second lane agreeing. */
+  absorbed?: boolean;
+  /** Why the passTiming lane reported it (shown in the marker's title). */
+  evidence?: string;
 }
 
 /** A word the transcript shows (times in seconds, session clock). */
@@ -147,12 +157,12 @@ export function momentWords(wordsIn: readonly MomentWord[]): MomentWord[] {
   return [...wordsIn].filter((w) => norm(w.text) !== "").sort((a, b) => a.start - b.start);
 }
 
-const WEAK_ALONE = new Set<MomentLane>(["verbatimPass", "dsp"]);
+const WEAK_ALONE = new Set<MomentLane>(["verbatimPass", "dsp", "passTiming"]);
 /** Kinds a verbatim transcript can see (blocks and prolongations it can't). */
 const TEXT_KINDS = new Set<MomentCategory>(["sound_repetition", "word_repetition", "revision", "interjection", "fragment"]);
 const LIVE_LANES = new Set<MomentLane>(["token", "tag", "dsp"]);
 export function certaintyOf(sources: readonly MomentSource[], category?: MomentCategory, afterVerbatimPass = false): MomentCertainty {
-  const lanes = new Set(sources.map((s) => s.lane));
+  const lanes = new Set(sources.filter((s) => !s.absorbed).map((s) => s.lane));
   if (lanes.has("manual")) return "likely";
   if (lanes.size === 1 && WEAK_ALONE.has([...lanes][0])) return "possible";
   // A block needs struggle evidence: one live lane alone is a guess.
@@ -258,13 +268,22 @@ export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly
       last.anchor === "word" &&
       runEnd != null &&
       m.wordIndex === runEnd + 1;
+    // a held sound that runs into the next word ("Mm-mm" → "my") is one
+    const prolongationRun =
+      last != null &&
+      m.category === "prolongation" &&
+      last.category === "prolongation" &&
+      m.anchor === "word" &&
+      last.anchor === "word" &&
+      runEnd != null &&
+      m.wordIndex === runEnd + 1;
     const fillerEcho =
       sameRun &&
       m.category === "interjection" &&
       words[m.wordIndex!].provider != null &&
       words[last!.wordIndex!].provider != null &&
       words[m.wordIndex!].provider !== words[last!.wordIndex!].provider;
-    if (last && (repetitionRun || fillerEcho || restartRun)) {
+    if (last && (repetitionRun || fillerEcho || restartRun || prolongationRun)) {
       last.sources.push(...m.sources);
       last.start = Math.min(last.start, m.start);
       last.end = Math.max(last.end, m.end);
@@ -324,6 +343,9 @@ export function momentsFromSession(p: {
   verbatimPassWords?: readonly VWord[];
   /** more reports to merge in (the user's own annotations: lane "manual") */
   extraSources?: readonly MomentSource[];
+  /** After Stop: the acoustic rules at the verbatim pass's word times
+   *  (lib/passAcoustics), same clock as verbatimPassWords. */
+  passFindings?: readonly PassFinding[];
 }): SessionMoment[] {
   const hidden = p.hiddenKeys instanceof Set ? p.hiddenKeys : new Set(p.hiddenKeys ?? []);
   const shown = p.tokens.filter(
@@ -338,7 +360,7 @@ export function momentsFromSession(p: {
   const smShown = new Set(shown.filter((t) => t.source === "speechmatics").map((t) => `${t.startTimeMs}-${t.endTimeMs}`));
   for (const t of shown) {
     const type = t.disfluency?.type ?? (t.isDisfluency ? t.disfluencyType : undefined);
-    if (type) sources.push({ lane: "token", type, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, wordStartMs: onLive(Math.round(t.startTimeMs)) });
+    if (type) sources.push({ lane: "token", type, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, wordStartMs: onLive(Math.round(t.startTimeMs)), text: t.word });
   }
   for (const [key, tag] of p.wordTags ?? []) {
     if (!smShown.has(key)) continue; // a tag on a word the transcript doesn't show isn't on screen
@@ -350,7 +372,13 @@ export function momentsFromSession(p: {
   }
   for (const e of p.dspEvents ?? []) sources.push({ lane: "dsp", type: e.type, start: e.startTime, end: e.endTime });
   sources.push(...partWordSources(p.tokens, words));
-  if (passWords) sources.push(...verbatimPassSources(passWords));
+  if (passWords) {
+    const pass = verbatimPassSources(passWords, p.passFindings ?? []);
+    const timing = passTimingSources(passWords, p.passFindings ?? []);
+    const judged = judgeLiveAfterPass(sources, [...pass, ...timing], words);
+    sources.length = 0;
+    sources.push(...judged, ...pass, ...timing);
+  }
   sources.push(...(p.extraSources ?? []));
   for (const pe of p.pauseEvents ?? []) {
     if (pe.shouldColor === false) continue;
@@ -397,13 +425,92 @@ function partWordSources(tokens: readonly TokenLike[], shown: readonly MomentWor
 }
 
 /** The verbatim pass read with the shared rules. The words are the shown
- *  words here, so an event with a target sits on that word. */
-function verbatimPassSources(words: readonly VWord[]): MomentSource[] {
-  return verbatimEvents(words).map((e) =>
+ *  words here, so an event with a target sits on that word. A word the
+ *  acoustic rules call one held sound ("Mm-mm") is a prolongation there,
+ *  not a sound repetition. */
+function verbatimPassSources(words: readonly VWord[], findings: readonly PassFinding[]): MomentSource[] {
+  const sorted = [...words].sort((a, b) => a.start - b.start);
+  const held = new Set(findings.filter((f) => f.replacesRepetition && f.wordIndex != null).map((f) => Math.round(sorted[f.wordIndex!].start * 1000)));
+  return verbatimEvents(words)
+    .filter((e) => !(e.type === "sound_repetition" && e.target && held.has(Math.round(e.target.start * 1000))))
+    .map((e) =>
     e.target && e.type !== "revision"
       ? { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end, wordStartMs: Math.round(e.target.start * 1000) }
       : { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end }
+    );
+}
+
+/** The acoustic rules' findings as moment sources: a prolongation on its
+ *  word, a block in its gap. */
+function passTimingSources(words: readonly VWord[], findings: readonly PassFinding[]): MomentSource[] {
+  const sorted = [...words].sort((a, b) => a.start - b.start);
+  return findings.map((f) =>
+    f.type === "prolongation" && f.wordIndex != null && sorted[f.wordIndex]
+      ? { lane: "passTiming" as const, type: "prolongation", start: f.start, end: f.end, wordStartMs: Math.round(sorted[f.wordIndex].start * 1000), evidence: f.evidence }
+      : { lane: "passTiming" as const, type: f.type, start: f.start, end: f.end, evidence: f.evidence }
   );
+}
+
+/** Stammer kinds a live report can be part of. */
+const STRUGGLE = new Set<MomentCategory>(["sound_repetition", "word_repetition", "revision", "prolongation", "fragment", "block"]);
+/** How far outside a stammer a live report still counts as part of it. */
+const ABSORB_PAD_SEC = 0.3;
+/** How far a live filler may sit from the pass's copy of the same word. */
+const FILLER_SNAP_SEC = 1.0;
+
+/**
+ * After Stop, judge the live lanes against the verbatim pass's words:
+ *  - an acoustic (dsp) report, or a live block, that overlaps a stammer the
+ *    pass or the acoustic rules found is part of that moment (absorbed);
+ *  - a live block anywhere else must sit in a gap the acoustic rules call a
+ *    block, or it is dropped: a block marker in a short pause, at a comma
+ *    or inside a fluent word isn't a block;
+ *  - a live filler drawn just off the pass's copy of the same word snaps to
+ *    that word.
+ * Everything else passes through unchanged.
+ */
+function judgeLiveAfterPass(live: readonly MomentSource[], after: readonly MomentSource[], words: readonly MomentWord[]): MomentSource[] {
+  // (a live block in a block gap isn't absorbed: it is a second lane agreeing)
+  const spans = after.filter((a) => STRUGGLE.has(momentCategory(a.type)) && momentCategory(a.type) !== "block");
+  const blockGaps = after.filter((a) => a.lane === "passTiming" && momentCategory(a.type) === "block");
+  const out: MomentSource[] = [];
+  for (const s of live) {
+    const cat = momentCategory(s.type);
+    const liveLane = s.lane === "dsp" || s.lane === "token" || s.lane === "tag";
+    const judged = s.lane === "dsp" || (liveLane && cat === "block");
+    if (judged) {
+      let span = spans.find((a) => Math.min(a.end + ABSORB_PAD_SEC, s.end) - Math.max(a.start - ABSORB_PAD_SEC, s.start) > 0);
+      // the acoustic lane also hears a struggle start in the gap before the
+      // word ("had … fff-fish"): a report there, with no word between it
+      // and a stammered word, is part of that word's moment
+      if (!span && s.lane === "dsp" && cat !== "block") {
+        const next = words.find((w) => w.start >= s.end - 0.02);
+        const between = next && words.some((w) => w.start >= s.end - 0.02 && w.start < next.start);
+        if (next && !between) span = spans.find((a) => a.wordStartMs === Math.round(next.start * 1000));
+      }
+      if (span) {
+        out.push({ lane: s.lane, type: span.type, start: span.start, end: span.end, wordStartMs: span.wordStartMs, absorbed: true });
+        continue;
+      }
+      if (cat === "block") {
+        const gap = blockGaps.find((g) => Math.min(g.end, s.end) - Math.max(g.start, s.start) > 0);
+        if (gap) out.push({ ...s, start: gap.start, end: gap.end });
+        continue;
+      }
+    }
+    if (liveLane && cat === "interjection" && s.text && !words.some((w) => Math.min(w.end, s.end) - Math.max(w.start, s.start) > 0)) {
+      const t = norm(s.text);
+      let w: MomentWord | undefined;
+      for (const x of words)
+        if (norm(x.text) === t && Math.abs(x.start - s.start) <= FILLER_SNAP_SEC && (!w || Math.abs(x.start - s.start) < Math.abs(w.start - s.start))) w = x;
+      if (w) {
+        out.push({ ...s, wordStartMs: Math.round(w.start * 1000) });
+        continue;
+      }
+    }
+    out.push(s);
+  }
+  return out;
 }
 
 /**
@@ -413,7 +520,7 @@ function verbatimPassSources(words: readonly VWord[]): MomentSource[] {
  * `verbatimPassWords` are on the session clock.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function momentsFromPayload(data: any, opts: { verbatimPassWords?: readonly VWord[]; extraSources?: readonly MomentSource[] } = {}): SessionMoment[] {
+export function momentsFromPayload(data: any, opts: { verbatimPassWords?: readonly VWord[]; extraSources?: readonly MomentSource[]; passFindings?: readonly PassFinding[] } = {}): SessionMoment[] {
   const arr = <T>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : []);
   return momentsFromSession({
     tokens: arr<TokenLike>(data?.transcriptTokens),
@@ -423,5 +530,6 @@ export function momentsFromPayload(data: any, opts: { verbatimPassWords?: readon
     pauseEvents: arr<PauseLike>(data?.pauseEvents),
     verbatimPassWords: opts.verbatimPassWords,
     extraSources: opts.extraSources,
+    passFindings: opts.passFindings,
   });
 }

@@ -461,6 +461,7 @@ export default function Analysis() {
     const tokens = Array.isArray(data?.transcriptTokens) ? data.transcriptTokens : [];
     return momentsFromPayload(data, {
       verbatimPassWords: passResult?.words,
+      passFindings: passResult?.findings,
       // the user's own annotations are moments too (on the word they chose)
       extraSources: officialEvents
         .filter((e) => e.source === "manual" && reviewStatusOf(e) !== "dismissed")
