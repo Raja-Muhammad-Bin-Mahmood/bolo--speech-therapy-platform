@@ -5,6 +5,7 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Test sc
 ## Status
 - **Phase 1: done** (2026-12-13). The Closer recording (e) is deferred by the user.
 - **Phase 2: done** (2026-12-13). Waiting for the user's go-ahead for Phase 3.
+- **Phase 4: done** (2026-12-15), Script Mode alignment. **Phase 5: done** (2026-12-15), the live transcript line and the Free Practice / Script Mode layouts. Details below. Waiting for the user's re-recordings (no VPN) and one Script Mode reading.
 - **Phase 3: in progress** (2026-12-13). Step 1 tooling done, the user is labelling; step 2 research written (`docs/detection-research.md`); Options 2/3 on hold (user, 2026-12-13): verbatim bake-off first (below). Waiting for the user's keys and "yes" to run it.
 
 ## Tools (Phase 1)
@@ -218,6 +219,55 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - Seriously evaluate phoneme-level recognition (a wav2vec2-style phoneme CTC model, which tends to keep "b b b brother" and stretched sounds that word-level ASR erases), aligned against the word transcript, as the main post-session detector. Plus the provider's own fragment/filler signals and word-duration anomalies for prolongations.
 - Success target on the test scripts: T1, T2 and T10 produce zero stutter/block events, and every expected event lands on the right word or gap.
 - Plan step: research first (`docs/detection-research.md`), stop for the user's choice before anything that costs money; fix or relabel the 7 failing DSP harness fixtures; per-type metrics.
+
+## After-Stop rules, round 2 (2026-12-15, `c25761f`)
+- A cut-off word ("g--") within 0.5 s of a word-repetition run joins the run (T4 false alarm gone).
+- A held word ("Mm-mm," in T6a) is judged by its longest unbroken stretch of sound: at least 0.6 s and at least half the word. A repetition breaks up: "b-b-brother" peaks at 0.4 s.
+- Result: T1–T5 all PASS, 0 false alarms (baseline re-set).
+
+## Phase 4 — Script Mode alignment (2026-12-15, `cd80487`, `91a1a73`)
+- `src/lib/scriptAlign.ts` aligns ALL final words, in time order, to the script (dynamic programming), recomputed on every update. The old matcher was greedy, took words in arrival order and looked ahead 3 words.
+- **The "rain" bug:** `lib/finalChunks` appends Speechmatics-only words AFTER all of Deepgram's words. A first word only Speechmatics heard therefore came in after the pointer had moved on, and its script word was marked skipped for good. The new aligner sorts all words by time, so the word lands on its script word.
+- Each spoken word is one of:
+  - read (a stammered spelling like "r-r-rain" reads its word, with a stammer on it);
+  - stutter-like: repetition, restart (going back up to 8 words) or fragment;
+  - a filler;
+  - a reading deviation: substitution or insertion.
+- Stutter-like moments sit on the script word they lead into. Reading deviations are counted apart from them.
+- The same word twice, overlapping in time, is one word transcribed twice, never a repetition. Without this rule every live word was purple (`91a1a73`).
+- **Live**, a miss is "uncertain" (dotted underline), never "skipped". A word no provider returned (T1's first "The") looks exactly like a skipped one.
+- **After Stop** (`alignScript(..., {final: true})`), a miss becomes skipped once 3 later script words are read.
+- **Script Review in Analysis:** the review's words (the verbatim pass when there is one) are aligned to the script. The same moments as Free Practice are then placed on script words (`momentsOnScript`): solid = likely, dashed = possible. A line lists the reading deviations.
+- **check:rec / test:recordings:** each T-recording is read as Script Mode against its clean script (`cleanScript` in `testScripts.ts`: no cues, no scripted stammers). It is gated in absolute terms:
+  - no word shown as skipped live;
+  - none missed after Stop;
+  - every scripted stammer on its word.
+
+  T1–T5: old matcher 3 false misses (T1), now 0; scripted stammers on their word 10/10. Holdout: T6a 2/3 ("Sunday" prolongation not detected at all), T6b 3/3.
+- **Dev:**
+  - `?script=T4` on a replay reads a test recording in Script Mode with its clean script;
+  - `?snap=1` hides the debug UI;
+  - `node scripts/liveSnapshots.mjs <label>` screenshots the live views and the review from saved recordings, and writes `colors.json` for `designSnapshots --diff`.
+- Not done: a real Script Mode reading. All checks are Free Practice recordings read against their script.
+
+## Phase 5 — live transcript + layouts (2026-12-15, `bd624e4`)
+- **`LiveTranscriptLine`** (in `TranscriptionChunks.tsx`, reusing `buildLines`):
+  - one line in focus, which slides left as it grows;
+  - words fade in and keep their key (their start time), so stable words don't jump;
+  - blocks, hesitations and pauses sit inside the line as a bar plus words ("block 0.7 s", "possible …", "checking");
+  - punctuation sits against its word;
+  - "Show everything so far" opens the history.
+- **Free Practice:** the line sits under the timer. The stat tiles and the raw Detection Feed moved behind "Session details" (closed).
+- **Script Mode:** one column (header, script, one control bar, the line, Session details); no phone overflow. Uncertain words are dotted and substituted ones wavy.
+- **Colours:**
+  - pages diff: none;
+  - live diff: only `white/0.85`, the existing live-word colour (`TranscriptionChunks.tsx`, unchanged), now also seen in Script Mode;
+  - review-free purples vary run to run on unchanged code (the same check on the unchanged code shows them too).
+- **HIG audit:** 100/100 after fixes (captions at full `soft-gray`, 44 px toggles).
+- **Screenshots:** `design-snapshots/p5-before`, `p5-after` (live + review), and `p5-before-pages`, `p5-after-pages`.
+- Not done:
+  - tap a marker in the LIVE line to replay or confirm it (the review screen already does this);
+  - the UI Design Review plugin isn't installed (apple-hig-expert used instead).
 
 ## Other fixes
 - Topic Wheel landed on the row two above the highlighted one (`82ac07c`).
