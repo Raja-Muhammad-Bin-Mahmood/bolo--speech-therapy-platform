@@ -17,3 +17,6 @@ verify_jwt = true
 
 [functions.closer-report]
 verify_jwt = true
+
+[functions.verbatim-transcript]
+verify_jwt = true

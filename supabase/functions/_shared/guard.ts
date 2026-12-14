@@ -23,7 +23,7 @@
  * never throws.
  */
 
-export type Provider = "deepgram" | "speechmatics" | "gemini-live" | "closer-report";
+export type Provider = "deepgram" | "speechmatics" | "gemini-live" | "closer-report" | "verbatim-transcript";
 
 export const DEFAULT_DAILY_LIMIT = 30;
 
@@ -34,6 +34,8 @@ export const PROVIDER_DEFAULT_LIMITS: Readonly<Record<Provider, number>> = {
   speechmatics: DEFAULT_DAILY_LIMIT,
   "gemini-live": 60,
   "closer-report": DEFAULT_DAILY_LIMIT,
+  /** one call per finished session; each sends up to 10 min of audio */
+  "verbatim-transcript": 20,
 };
 
 /** Used when ALLOWED_ORIGINS is unset: local development only. Production
