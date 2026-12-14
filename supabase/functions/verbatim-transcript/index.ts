@@ -86,19 +86,29 @@ async function elevenLabs(wav: Uint8Array<ArrayBuffer>, durationSec: number): Pr
   }
   if (!res.ok) throw new Upstream(res.status, (await res.text()).slice(0, 300));
   const { words, transcriptionId } = parseElevenLabs(await res.json());
-  let deleted = zeroRetention;
-  if (transcriptionId && !zeroRetention) {
+  // Delete even when zero retention seemed accepted: a 404 then shows that
+  // nothing was stored; a 200 shows it was stored (and is now removed).
+  let deleted = false;
+  let storedCopy: boolean | undefined;
+  if (transcriptionId) {
     try {
       const d = await withTimeout(8_000, (signal) =>
         fetch(`${EL}/transcripts/${encodeURIComponent(transcriptionId)}`, { method: "DELETE", headers: { "xi-api-key": ELEVENLABS_API_KEY! }, signal })
       );
-      deleted = d.ok;
-      if (!d.ok) console.warn(`verbatim-transcript: ElevenLabs delete returned ${d.status}`);
+      if (d.ok) {
+        deleted = true;
+        storedCopy = true;
+      } else if (d.status === 404) {
+        deleted = true;
+        storedCopy = false;
+      } else console.warn(`verbatim-transcript: ElevenLabs delete returned ${d.status}`);
     } catch (err) {
       console.warn("verbatim-transcript: ElevenLabs delete failed:", String(err).slice(0, 200));
     }
   }
-  return { provider: "elevenlabs", words, durationSec, zeroRetention, deleted };
+  if (!transcriptionId) deleted = zeroRetention;
+  console.log(`verbatim-transcript: elevenlabs zeroRetention=${zeroRetention} storedCopy=${storedCopy ?? "unknown"} deleted=${deleted}`);
+  return { provider: "elevenlabs", words, durationSec, zeroRetention, storedCopy, deleted };
 }
 
 async function assemblyAI(wav: Uint8Array<ArrayBuffer>, durationSec: number): Promise<VerbatimResult> {

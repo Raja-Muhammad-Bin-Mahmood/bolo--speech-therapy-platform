@@ -31,6 +31,8 @@ export interface VerbatimResult {
   fallbackReason?: string;
   /** ElevenLabs accepted enable_logging=false (zero retention) */
   zeroRetention?: boolean;
+  /** ElevenLabs: did a stored transcript exist to delete (true), or none (false)? */
+  storedCopy?: boolean;
   /** the provider's stored transcript was deleted after we read it */
   deleted?: boolean;
 }
