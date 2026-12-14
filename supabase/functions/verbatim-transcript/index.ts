@@ -27,9 +27,10 @@ import {
  * signed-in non-anonymous user, one daily grant per call; the grant is
  * refunded when the input is invalid or both providers fail.
  *
- * Data: ElevenLabs is asked for zero retention (enable_logging=false); on
- * accounts where that is refused the request is repeated with logging on.
- * The stored transcript is then deleted at both providers. Nothing is kept
+ * Data: zero retention (enable_logging=false) is asked for only when
+ * ELEVENLABS_ZERO_RETENTION=true (enterprise plans); otherwise the request
+ * goes with logging on. The stored transcript is then deleted at both
+ * providers. Nothing is kept
  * here. Raw upstream text is logged (server side only), never returned.
  */
 
@@ -41,8 +42,13 @@ const AAI = "https://api.assemblyai.com/v2";
 const ELEVENLABS_TIMEOUT_MS = 70_000;
 const ASSEMBLY_BUDGET_MS = 60_000;
 
+/** Zero retention (enable_logging=false) is enterprise-only: refused on
+ *  Bolo's plan (live run 2026-12-15), where trying costs a wasted request
+ *  per instance. Only tried when ELEVENLABS_ZERO_RETENTION=true; the stored
+ *  transcript is deleted after reading either way. */
+const TRY_ZERO_RETENTION = Deno.env.get("ELEVENLABS_ZERO_RETENTION") === "true";
 /** Learned per instance: this account can't use zero retention. */
-let zeroRetentionRefused = false;
+let zeroRetentionRefused = !TRY_ZERO_RETENTION;
 
 class Upstream extends Error {
   constructor(public status: number | null, detail: string) {
