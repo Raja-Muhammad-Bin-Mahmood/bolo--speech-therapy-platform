@@ -151,6 +151,28 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - Scoring: `npm run -s score:verbatim`: per source and type, natural vs script (script events only on the 5 regression recordings), right word/gap, false alarms (unanswered candidates left out) incl. T1/T2, timing.
 - Baseline before the bake-off (0 natural labels confirmed yet): script events — Speechmatics sound rep 1/4, word rep 2/3, fillers 1/3; Deepgram sound rep 0/4, word rep 3/3, fillers 3/3; 1 false alarm each.
 
+### Closer listen and one marker per moment (user, 2026-12-14)
+- Edge function `verbatim-transcript` (`9a1e3bf`, NOT deployed yet). Same guard as the token functions (origin, signed-in, quota 20/day, refund on failure).
+  - Sends the session WAV (≤ 10 min, 16 kHz mono) to ElevenLabs Scribe v2: verbatim, word times, English. It asks for `enable_logging=false` first and retries with logging on if the account refuses; then it deletes the transcript (DELETE /v1/speech-to-text/transcripts/{id}).
+  - Fallback: AssemblyAI STT-3.7 (disfluencies, English). A result with non-Latin script is rejected, and the transcript is deleted.
+  - Migration `20261214120000_verbatim_transcript_grants.sql` adds the provider to the quota check (live constraint name checked read-only).
+  - Secrets: `ELEVENLABS_API_KEY`, `ASSEMBLYAI_API_KEY`.
+- ElevenLabs data terms (read 2026-12-14):
+  - no default retention period is stated for STT;
+  - non-enterprise data may be used for training unless the account owner switches off "Improve the models for everyone" (profile → Terms and privacy → Data use);
+  - zero retention is enterprise only;
+  - deleting a transcript removes it from the database, but logs may keep data and backups last up to 30 days;
+  - data is stored in the US.
+- Answer key: `check:rec` and `test:recordings` read `autolabels.json` (`e0d9c0f`). Unsure spots count neither way; a repetition run is the key's span. Regression baseline reset: T1 0/1, T2 0/0, T3 3/4, T4 3/3, T5 1/4.
+- Review (`ff684af`):
+  - after Stop it asks "Your recording is sent to ElevenLabs to find stammers." (button plus an "always" option), and the closer words become the transcript;
+  - `MomentTranscript` draws one marker per moment: on the word, or in the gap for blocks and pauses;
+  - likely is a solid line; possible is a dashed line plus the word "possible";
+  - confirmed shows a check; dismissed isn't drawn;
+  - "What Bolo noticed" lists one item per moment.
+  - Possible means: one weak lane alone (the closer listen or sound analysis), a live-only text event the closer listen didn't hear, or a block from one live lane.
+- Dev: `/debug/review?debug=1&rec=<id>&closer=elevenlabs` opens the review from a recording with the saved bake-off words (no provider call). `node scripts/reviewSnapshots.mjs <label>` saves screenshots to `design-snapshots/`. The dev server must be restarted once to serve `verbatim/` files.
+
 ### Bake-off done, manual labelling dropped (user, 2026-12-14)
 - Keys live only in `.env.local`. `.gitignore` now covers `.env` and `.env.*` (except `.env.example`). A local `.git/hooks/pre-commit` (not committed) refuses env files and any staged line containing a key value from `.env.local`.
 - Ran AssemblyAI + ElevenLabs on all 17 recordings, $0 (free credit and free plan). Gemini skipped.
