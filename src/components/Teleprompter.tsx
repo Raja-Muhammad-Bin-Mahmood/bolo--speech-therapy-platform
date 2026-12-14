@@ -154,6 +154,10 @@ function getTokenColor(
       return { color: "text-amber-400/80", glow: "", decoration: "line-through decoration-amber-400/40" };
     case "skipped":
       return { color: "text-red-400/50", glow: "", decoration: "" };
+    case "uncertain":
+      return { color: "text-soft-gray/40", glow: "", decoration: "underline decoration-dotted decoration-white/30 underline-offset-4" };
+    case "substituted":
+      return { color: "text-amber-400/80", glow: "", decoration: "underline decoration-wavy decoration-amber-400/40 underline-offset-4" };
     default:
       return { color: "", glow: "", decoration: "" };
   }
@@ -172,6 +176,8 @@ function tokenLabel(state: TokenState, disfluency?: DisfluencyKind): string {
     case "matched": return "Well said ✓";
     case "disfluent": return "Disfluent";
     case "skipped": return "Skipped";
+    case "uncertain": return "Not heard yet: checked again after you stop";
+    case "substituted": return "Read as a different word";
     default: return "";
   }
 }

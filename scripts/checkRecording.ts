@@ -23,6 +23,8 @@ import { appTokens, eventOrigin, labelsFromAuto, parseLines, providerWords, recT
 import { afterStopMoments, appMoments, countBy, evaluateLabels, liveMomentIds, normWord } from "../src/lib/debug/evaluate";
 import { testScript } from "../src/lib/debug/testScripts";
 import { wavSamples } from "../src/lib/passAcoustics";
+import { alignScript, momentsOnScript, type SpokenWord } from "../src/lib/scriptAlign";
+import { scriptWordMatches } from "../src/lib/scriptWordMatch";
 
 const root = process.cwd();
 const recRoot = join(root, "recordings");
@@ -164,6 +166,104 @@ if (idsKept) {
   console.log(`  moment ids: ${idsKept.kept}/${idsKept.live} live moments kept their id in the review${lost.length ? ` (changed: ${lost.join(", ")})` : ""}`);
 }
 
+// ── Script Mode alignment (Phase 4) ──────────────────────────────────────
+// For a scripted reading, lay the words onto the passage as Script Mode
+// would: live (Deepgram finals + Speechmatics-only words, merged the way
+// lib/finalChunks does) and after Stop (the verbatim pass's words). The
+// reader read the whole script, so any script word marked skipped or
+// uncertain is a false miss; each scripted stammer must sit on its word.
+// "before" replays the old greedy matcher (arrival order, lookahead 3).
+let scriptCheck: Record<string, unknown> | null = null;
+const scriptDef = auto?.script ? testScript(auto.script) : null;
+if (scriptDef) {
+  const tokens = scriptDef.words;
+  const dgW = runWords.deepgram.map((w) => ({ text: w.text, start: w.start, end: w.end }));
+  const smOnly = runWords.speechmatics
+    .filter((w) => !runWords.deepgram.some((d) => Math.min(w.end, d.end) - Math.max(w.start, d.start) > 0.05))
+    .map((w) => ({ text: w.text, start: w.start, end: w.end }));
+  const merged: SpokenWord[] = [...dgW, ...smOnly]; // arrival order of the old merge
+  const greedyMisses = (() => {
+    const FILL = new Set(["um", "uh", "ah", "er", "hmm", "mm", "hm"]);
+    const n = (x: string) => x.toLowerCase().replace(/[^a-z0-9']/g, "");
+    const state: string[] = tokens.map(() => "unread");
+    let at = 0;
+    let prev: string | null = null;
+    for (const w of merged) {
+      const sp = n(w.text);
+      if (!sp || FILL.has(sp) || w.text.includes("-") || (prev && n(prev) === sp)) continue;
+      prev = w.text;
+      if (at < tokens.length && scriptWordMatches(w.text, tokens[at])) {
+        state[at++] = "read";
+        continue;
+      }
+      for (let k = 1; k <= 3 && at + k < tokens.length; k++)
+        if (scriptWordMatches(w.text, tokens[at + k])) {
+          for (let s2 = 0; s2 < k; s2++) state[at + s2] = "skipped";
+          state[at + k] = "read";
+          at += k + 1;
+          break;
+        }
+    }
+    return state.slice(0, Math.max(0, state.lastIndexOf("read") + 1)).filter((x) => x === "skipped").length;
+  })();
+  const live = alignScript(tokens, merged);
+  const keyEvents = (auto?.events ?? []).filter((e) => (e as { origin?: string }).origin === "script" && (e as { word?: number }).word != null);
+  let after: ReturnType<typeof alignScript> | null = null;
+  if (passFile) {
+    const off = appTiming.sessionToAudio ?? 0;
+    after = alignScript(tokens, (JSON.parse(readFileSync(passFile, "utf8")) as SpokenWord[]).map((w) => ({ ...w, start: w.start - off, end: w.end - off })), { final: true });
+  }
+  // live: a red "skipped" is a false miss (uncertain is shown as uncertain);
+  // after Stop: any word not read is
+  const misses = (a: ReturnType<typeof alignScript>) => a.script.slice(0, a.frontier).filter((x) => x.state === "skipped" || (a === after && x.state === "uncertain")).length;
+  // a scripted interjection ("um" written in the script) is read as its word;
+  // every other scripted stammer must leave a stammer on its script word
+  // the after-Stop moments (the review's markers) laid onto the script, as
+  // the Script Review does (session time)
+  const offT = appTiming.sessionToAudio ?? 0;
+  const placed = after
+    ? momentsOnScript(
+        after,
+        moments
+          .filter((x) => x.category !== "pause" && x.category !== "interjection")
+          .map((x) => ({ ...x, anchor: x.source === "token" ? ("word" as const) : ("gap" as const), start: x.start - offT, end: x.end - offT, wordStart: x.start - offT, wordEnd: x.end - offT }))
+      )
+    : null;
+  const landed = (e: (typeof keyEvents)[number], a: ReturnType<typeof alignScript>) => {
+    const k = (e as { word: number }).word;
+    const r = a.script[k];
+    return e.type === "interjection" ? r?.state === "read" : (placed?.onWord[k]?.length ?? 0) > 0;
+  };
+  const onWord = after ? keyEvents.filter((e) => landed(e, after!)).length : null;
+  const liveMissed = live.script.slice(0, live.frontier).map((x, i) => (x.state === "skipped" || x.state === "uncertain" ? `${tokens[i]}(#${i})` : "")).filter(Boolean);
+  scriptCheck = {
+    script: scriptDef.id,
+    words: tokens.length,
+    greedyFalseMisses: greedyMisses,
+    liveFalseMisses: misses(live),
+    liveUncertain: live.deviations.uncertain,
+    liveMissed,
+    liveRead: live.script.filter((x) => x.state === "read").length,
+    afterFalseMisses: after ? misses(after) : null,
+    afterRead: after ? after.script.filter((x) => x.state === "read").length : null,
+    stammersOnWord: onWord,
+    stammerWordsMarked: placed ? placed.onWord.filter((x) => x.length).length : null,
+    scriptedStammers: keyEvents.length,
+    afterDeviations: after?.deviations ?? null,
+  };
+  console.log("");
+  console.log(
+    `SCRIPT ${scriptDef.id}: ${tokens.length} words · false misses: old matcher ${greedyMisses}, live ${misses(live)} (${live.deviations.uncertain} shown uncertain)` +
+      (after ? `, after Stop ${misses(after)} · scripted stammers on their script word ${onWord}/${keyEvents.length}` : "")
+  );
+  if (liveMissed.length) console.log(`  live misses: ${liveMissed.join(" ")}`);
+  if (after)
+    for (const e of keyEvents) {
+      const k = (e as { word: number }).word;
+      console.log(`  ${e.type} on "${tokens[k]}" (#${k}): ${after.script[k]?.state}${placed?.onWord[k]?.length ? ` + ${placed.onWord[k].map((x) => x.category).join(",")}` : ""}${landed(e, after) ? "" : "  ← not on its word"}`);
+    }
+}
+
 if (truth) {
   const labels = truth;
   const r = evaluateLabels(labels, moments, pw.deepgram.length || pw.speechmatics.length);
@@ -193,6 +293,7 @@ if (truth) {
         id,
         run: run ?? null,
         scored: passProvider ? `after-stop:${passProvider}` : "live",
+        scriptCheck,
         test: name,
         invalid,
         expected,

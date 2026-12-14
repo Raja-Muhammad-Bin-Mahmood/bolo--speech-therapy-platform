@@ -51,6 +51,7 @@ import {
 import EventReviewList from "../components/EventReviewList";
 import MomentTranscript from "../components/MomentTranscript";
 import { Button } from "../components/ui/Button";
+import { alignScript, momentsOnScript } from "../lib/scriptAlign";
 import { momentCategory, momentsFromPayload, reviewWords as reviewWordsOf, type SessionMoment } from "../lib/sessionMoments";
 import {
   VERBATIM_NOTICE,
@@ -482,6 +483,21 @@ export default function Analysis() {
       }),
     [data, passResult]
   );
+
+  // ── SCRIPT MODE after Stop: the review's words (the verbatim pass when
+  // there is one) laid onto the script, and the same moments Free Practice
+  // shows laid onto the script words (lib/scriptAlign). Reading deviations
+  // (skipped, read differently, extra words) are counted apart from
+  // stutter-like moments.
+  const scriptFinal = useMemo(() => {
+    if (!isScriptMode || !scriptReview || reviewWordList.length === 0) return null;
+    const alignment = alignScript(scriptReview.tokens, reviewWordList, { final: true });
+    const placed = momentsOnScript(
+      alignment,
+      reviewMoments.filter((m) => m.category !== "pause" && m.category !== "interjection")
+    );
+    return { alignment, onWord: placed.onWord, fromPass: !!passResult?.words?.length };
+  }, [isScriptMode, scriptReview, reviewWordList, reviewMoments, passResult]);
 
   // Each moment (not pauses) is one item in "What Bolo noticed": the saved
   // event that matches it in time and kind, or a new suggested event.
@@ -1352,26 +1368,62 @@ export default function Analysis() {
               </span>
             </div>
 
-            {/* Legend */}
+            {/* Legend: every state has a shape or a word, not only a colour */}
             <div className="flex flex-wrap gap-1.5 mb-3">
               <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-[#BD8CFF]/90 bg-[#BD8CFF]/10">
                 <span className="w-2 h-2 rounded-sm bg-[#BD8CFF]/70" />
-                detected disfluency
+                stammer on this word (solid = likely, dashed = possible)
               </span>
               <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-emerald-300/80 bg-emerald-400/10">
                 <span className="w-2 h-2 rounded-sm bg-emerald-300/70" />
-                well said
+                read
               </span>
-              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-soft-gray/60 bg-white/5">
-                target sounds stay highlighted
-              </span>
+              {scriptFinal && (
+                <>
+                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-amber-400/80 bg-white/5">
+                    <span className="underline decoration-wavy decoration-amber-400/40">word</span> read differently
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-red-400/45 bg-white/5">
+                    <span className="line-through">word</span> skipped
+                  </span>
+                </>
+              )}
             </div>
 
             {/* The ORIGINAL script — every word rendered as-is; annotations
                 are applied per script-token index and NEVER modify the
-                text. Only the detected word gets the purple styling. */}
+                text. */}
             <div className="bg-white/5 rounded-xl p-4 max-h-72 overflow-y-auto leading-[2.2] text-base font-light">
               {scriptReview.tokens.map((word, i) => {
+                if (scriptFinal) {
+                  const r = scriptFinal.alignment.script[i];
+                  const ms = scriptFinal.onWord[i];
+                  const likely = ms.some((m) => m.certainty === "likely");
+                  const kinds = [...new Set(ms.map((m) => m.category.replace("_", " ")))].join(", ");
+                  const heard = r.spoken != null ? scriptFinal.alignment.spokenSorted[r.spoken]?.text : undefined;
+                  const cls = ms.length
+                    ? `underline decoration-2 ${likely ? "" : "decoration-dashed"} decoration-purple-400 underline-offset-4 bg-[#BD8CFF]/10 text-[#BD8CFF]/90`
+                    : r.state === "read"
+                      ? "text-[#4ADE80]/85"
+                      : r.state === "substituted"
+                        ? "text-amber-400/80 underline decoration-wavy decoration-amber-400/40 underline-offset-4"
+                        : r.state === "skipped"
+                          ? "text-red-400/45 line-through"
+                          : r.state === "uncertain"
+                            ? "text-soft-gray/45 underline decoration-dotted decoration-white/30 underline-offset-4"
+                            : "text-white/75";
+                  const title = [
+                    ms.length ? `${likely ? "Likely" : "Possible"} ${kinds} on this word` : "",
+                    r.state === "read" ? (ms.length ? "" : "Read") : r.state === "substituted" ? `Read as “${heard}”` : r.state === "skipped" ? "Skipped" : r.state === "uncertain" ? "Not heard" : "Not reached",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <span key={`${i}-${word}`} className={`inline-block rounded px-0.5 transition-colors duration-200 cursor-help ${cls}`} title={title}>
+                      {word}
+                    </span>
+                  );
+                }
                 const detail = scriptReview.details[i];
                 const isDisfluent =
                   detail?.disfluency && detail.disfluency !== "filler";
@@ -1398,6 +1450,15 @@ export default function Analysis() {
                 );
               })}
             </div>
+
+            {scriptFinal && (
+              <p className="text-xs text-soft-gray/70 mt-3" data-testid="script-deviations">
+                Reading: {scriptFinal.alignment.deviations.skipped} skipped · {scriptFinal.alignment.deviations.substituted} read differently ·{" "}
+                {scriptFinal.alignment.deviations.inserted} extra words. Stammers on script words:{" "}
+                {scriptFinal.onWord.filter((x) => x.length).length}. Laid onto the script from{" "}
+                {scriptFinal.fromPass ? "the verbatim pass" : "the live transcript"}.
+              </p>
+            )}
 
             <p className="text-[10px] text-soft-gray/40 mt-3">
               The script is shown exactly as written — the purple words are

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import type { TranscriptChunk } from "./useSpeechmaticsWS";
 import type { AcousticEvent } from "./useAcousticAnalysis";
+import { alignScript } from "../lib/scriptAlign";
 import {
   detectPauses,
   type PauseEvent,
@@ -14,6 +15,11 @@ export type TokenState =
   | "current"
   | "matched"
   | "disfluent"
+  /** another word was read in its place (a reading deviation) */
+  | "substituted"
+  /** not heard (yet): may have been dropped by the live transcription,
+   *  or skipped. Only the after-Stop pass decides. */
+  | "uncertain"
   | "skipped";
 
 export type DisfluencyKind =
@@ -64,14 +70,7 @@ export interface ScriptMetrics {
 
 // ─── Constants ──────────────────────────────────────────────────────────
 
-const FILLER_SET = new Set([
-  "um", "uh", "ah", "er", "hmm", "mm", "hm",
-  "like", "you know", "sort of", "kind of",
-  "actually", "basically", "literally", "i mean",
-  "you see", "well", "so yeah", "right", "okay", "anyway",
-]);
 
-const LOOKAHEAD = 3;
 
 // ─── Pure helpers ───────────────────────────────────────────────────────
 
@@ -83,112 +82,10 @@ function tokenize(text: string): string[] {
   return text.split(/\s+/).filter(Boolean);
 }
 
-// ─── Tolerant matching (punctuation-insensitive + bounded fuzzy) ────────
-// The script's exact spelling (capitalization, punctuation, em dashes,
-// quotes, apostrophes) must NEVER be the reason a correctly-read word is
-// marked red. Comparisons run on a punctuation-stripped lowercase form;
-// when exact equality fails, a bounded Levenshtein check (same first
-// letter, small edit distance relative to length) accepts minor ASR
-// variation. Completely unrelated words still fail, so real reading
-// errors stay visible.
-
-function matchNorm(w: string): string {
-  return w.toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
-function levenshtein(a: string, b: string): number {
-  if (a === b) return 0;
-  const al = a.length;
-  const bl = b.length;
-  if (!al) return bl;
-  if (!bl) return al;
-  let prev = new Array<number>(bl + 1);
-  let curr = new Array<number>(bl + 1);
-  for (let j = 0; j <= bl; j++) prev[j] = j;
-  for (let i = 1; i <= al; i++) {
-    curr[0] = i;
-    for (let j = 1; j <= bl; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
-    }
-    for (let j = 0; j <= bl; j++) prev[j] = curr[j];
-  }
-  return prev[bl];
-}
-
-/** Same first letter + bounded edit distance ⇒ acceptable match. */
-function fuzzySimilar(a: string, b: string): boolean {
-  const na = matchNorm(a);
-  const nb = matchNorm(b);
-  if (!na || !nb) return false;
-  if (na === nb) return true;
-  if (na[0] !== nb[0]) return false; // different word — reject
-  const dist = levenshtein(na, nb);
-  const maxLen = Math.max(na.length, nb.length);
-  if (maxLen <= 3) return dist <= 1;
-  if (maxLen <= 6) return dist <= 2 && dist / maxLen <= 0.5;
-  return dist <= 2 && dist / maxLen <= 0.33;
-}
-
-/** Split on non-alphanumerics: "well-known", "step—by-step" → parts. */
-function wordSegments(w: string): string[] {
-  return w
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((s) => s.length > 0);
-}
-
-/**
- * Script↔spoken comparison used by the matcher. Punctuation
- * (. , ? ! : ; — - " ' ( ) etc.) is non-semantic: "Hello," matches
- * "hello", "don't" matches "dont", "well-known" matches "well". Falls
- * back to fuzzy similarity for minor ASR variation — but never accepts
- * unrelated words (first letter must agree). Exported so the tolerance
- * rules can be verified independently.
- */
-export function scriptWordMatches(spoken: string, scriptWord: string): boolean {
-  const sp = matchNorm(spoken);
-  if (!sp) return false;
-  const sc = matchNorm(scriptWord);
-  if (!sc) return false;
-  if (sp === sc) return true;
-  // Segment-level: em dash / hyphen joined script words compare per part
-  // ("well-known" ↔ "well", "step—by" ↔ "step").
-  const spokenSegs = wordSegments(spoken);
-  const scriptSegs = wordSegments(scriptWord);
-  if (spokenSegs.length > 1 || scriptSegs.length > 1) {
-    for (const s of spokenSegs) {
-      for (const t of scriptSegs) {
-        if (s === t || fuzzySimilar(s, t)) return true;
-      }
-    }
-  }
-  return fuzzySimilar(sp, sc);
-}
-
-function isFiller(word: string): boolean {
-  return FILLER_SET.has(normalize(word));
-}
-
-/** Detect a textual stutter: hyphenated fragments or tripled letters */
-function isTextualStutter(word: string): boolean {
-  const norm = word.toLowerCase();
-  if (norm.includes("-")) return true;
-  // Triple consecutive identical letter (e.g. "sssome")
-  for (let i = 0; i < norm.length - 2; i++) {
-    if (norm[i] === norm[i + 1] && norm[i] === norm[i + 2]) return true;
-  }
-  return false;
-}
-
-/** Detect if a word was a repetition of the previous (consecutive same word) */
-function isRepetition(
-  spoken: string,
-  prevSpoken: string | null
-): boolean {
-  if (!prevSpoken) return false;
-  return normalize(spoken) === normalize(prevSpoken);
-}
+// Tolerant matching lives in lib/scriptWordMatch (pure, shared with
+// lib/scriptAlign); re-exported for scripts/testScriptMatcher.mjs.
+import { scriptWordMatches } from "../lib/scriptWordMatch";
+export { scriptWordMatches };
 
 /** Overlap check for acoustic events against a word's time window */
 function overlapsAcoustic(
@@ -306,134 +203,61 @@ export function useScriptMatcher(
     // Append new finals in chronological order
     finalsRef.current = [...finalsRef.current, ...newFinals];
 
-    // ── Process each new word for alignment ──────────────
-    for (const fw of newFinals) {
-      const spoken = normalize(fw.word);
-      if (!spoken) continue;
+    // ── Align ALL finals, in time order, to the script ────
+    // Recomputed from scratch on every update (lib/scriptAlign): a word that
+    // arrives late — Speechmatics-only words are merged after Deepgram's —
+    // still lands on its script word (the "rain" bug), and a miss stays
+    // "uncertain" until the after-Stop pass decides.
+    finalsRef.current.sort((x, y) => x.startTime - y.startTime);
+    for (const fw of newFinals) wordTimestampsRef.current.push(fw.endTime * 1000);
+    wordTimestampsRef.current.sort((x, y) => x - y);
+    const tokens = scriptTokensRef.current;
+    const al = alignScript(
+      tokens,
+      finalsRef.current.map((w) => ({ text: w.word, start: w.startTime, end: w.endTime }))
+    );
+    const details: TokenDetail[] = al.script.map((r) => {
+      if (r.state === "unread") return { state: "unread" };
+      if (r.state === "uncertain" || r.state === "skipped") return { state: r.state };
+      const d: TokenDetail = {
+        state: r.state === "read" ? "matched" : "substituted",
+        startTime: r.start,
+        endTime: r.end,
+      };
+      const ae = r.start != null ? overlapsAcoustic(r.start, r.end ?? r.start, acousticEventsRef.current) : null;
+      if (ae) d.disfluency = ae.type as DisfluencyKind;
+      else if (r.stammers.includes("word_repetition") || r.stammers.includes("restart")) d.disfluency = "repetition";
+      else if (r.stammers.includes("prolongation")) d.disfluency = "prolongation";
+      else if (r.stammers.length) d.disfluency = "stutter";
+      return d;
+    });
+    if (al.frontier < details.length && details[al.frontier].state === "unread") details[al.frontier] = { state: "current" };
+    tokenDetailsRef.current = details;
+    consumedRef.current = al.frontier;
 
-      const endTimeMs = fw.endTime * 1000;
-      wordTimestampsRef.current.push(endTimeMs);
-
-      const tokens = scriptTokensRef.current;
-      const details = tokenDetailsRef.current;
-      const consumed = consumedRef.current;
-
-      // ── Filler detection (does not consume a script token) ──
-      if (isFiller(fw.word)) {
-        fillersRef.current[spoken] = (fillersRef.current[spoken] || 0) + 1;
-        fillerCountRef.current++;
-        lastEventRef.current = `filler:${spoken}`;
-        // Mark current token as "current" if not yet marked
-        if (consumed < details.length && details[consumed].state === "unread") {
-          details[consumed] = { ...details[consumed], state: "current" };
-        }
-        continue;
-      }
-
-      // ── Text-level stutter (hyphenated / tripled letters) ──
-      if (isTextualStutter(fw.word)) {
-        stutterCountRef.current++;
-        lastEventRef.current = "stutter";
-        // Don't consume a script token
-        if (consumed < details.length && details[consumed].state === "unread") {
-          details[consumed] = { ...details[consumed], state: "current" };
-        }
-        continue;
-      }
-
-      // ── Repetition (consecutive identical word) ─────────
-      if (isRepetition(fw.word, lastProcessedSpokenRef.current)) {
-        repetitionCountRef.current++;
-        lastEventRef.current = `repeat:${spoken}`;
-        // Don't consume a script token
-        if (consumed < details.length && details[consumed].state === "unread") {
-          details[consumed] = { ...details[consumed], state: "current" };
-        }
-        continue;
-      }
-
-      lastProcessedSpokenRef.current = fw.word;
-
-      // ── Exact match at the current script token ────────
-      if (
-        consumed < tokens.length &&
-        scriptWordMatches(fw.word, tokens[consumed])
-      ) {
-        const ae = overlapsAcoustic(
-          fw.startTime,
-          fw.endTime,
-          acousticEventsRef.current
-        );
-        const detail: TokenDetail = {
-          state: "matched",
-          startTime: fw.startTime,
-          endTime: fw.endTime,
-        };
-        if (ae) {
-          detail.disfluency = ae.type as DisfluencyKind;
-          // Count disfluency type
-          if (ae.type === "stutter") stutterCountRef.current++;
-          else if (ae.type === "stammer") stammerCountRef.current++;
-          else if (ae.type === "repetition") repetitionCountRef.current++;
-        }
-        details[consumed] = detail;
-        consumedRef.current = consumed + 1;
-        if (consumed + 1 < details.length) {
-          details[consumed + 1] = { state: "current" };
-        }
-        lastEventRef.current = "matched";
-        continue;
-      }
-
-      // ── Forward-search lookahead (tolerant alignment) ──
-      if (consumed < tokens.length) {
-        let foundAhead = -1;
-        for (
-          let ahead = 1;
-          ahead <= LOOKAHEAD && consumed + ahead < tokens.length;
-          ahead++
-        ) {
-          if (scriptWordMatches(fw.word, tokens[consumed + ahead])) {
-            foundAhead = ahead;
-            break;
-          }
-        }
-
-        if (foundAhead > 0) {
-          // Mark skipped tokens between current and the match
-          for (let s = 0; s < foundAhead; s++) {
-            details[consumed + s] = { state: "skipped" };
-          }
-          substitutionCountRef.current += foundAhead;
-          const ae = overlapsAcoustic(
-            fw.startTime,
-            fw.endTime,
-            acousticEventsRef.current
-          );
-          const detail: TokenDetail = {
-            state: "matched",
-            startTime: fw.startTime,
-            endTime: fw.endTime,
-          };
-          if (ae) {
-            detail.disfluency = ae.type as DisfluencyKind;
-            if (ae.type === "stutter") stutterCountRef.current++;
-            else if (ae.type === "stammer") stammerCountRef.current++;
-          }
-          details[consumed + foundAhead] = detail;
-          consumedRef.current = consumed + foundAhead + 1;
-          if (consumed + foundAhead + 1 < details.length) {
-            details[consumed + foundAhead + 1] = { state: "current" };
-          }
-          lastEventRef.current = "substitution";
-          continue;
-        }
-      }
-
-      // ── No match: insertion — don't advance script pointer ──
-      insertionCountRef.current++;
-      // Remove the spurious "current" marker we may have added
-      lastEventRef.current = `insertion:${spoken}`;
+    const fillers: Record<string, number> = {};
+    al.spoken.forEach((k, i) => {
+      if (k.kind !== "filler") return;
+      const f = normalize(al.spokenSorted[i].text);
+      fillers[f] = (fillers[f] || 0) + 1;
+    });
+    fillersRef.current = fillers;
+    fillerCountRef.current = al.stutterLike.fillers;
+    repetitionCountRef.current = al.stutterLike.repetitions + al.stutterLike.restarts;
+    stutterCountRef.current = al.stutterLike.fragments + al.stutterLike.stammeredReads;
+    stammerCountRef.current = details.filter((d) => d.disfluency === "stammer").length;
+    substitutionCountRef.current = al.deviations.substituted;
+    insertionCountRef.current = al.deviations.inserted;
+    const last = al.spoken[al.spoken.length - 1];
+    if (last) {
+      const w = normalize(al.spokenSorted[al.spoken.length - 1].text);
+      lastEventRef.current =
+        last.kind === "read" ? "matched"
+        : last.kind === "filler" ? `filler:${w}`
+        : last.kind === "repetition" || last.kind === "restart" ? `repeat:${w}`
+        : last.kind === "fragment" ? "stutter"
+        : last.kind === "substitution" ? "substitution"
+        : `insertion:${w}`;
     }
 
     // ── Pause detection on all finals ───────────────────────

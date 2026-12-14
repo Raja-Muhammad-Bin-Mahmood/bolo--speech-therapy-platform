@@ -125,6 +125,11 @@ export default function ScriptPager({
         return "text-[#4ADE80]/85";
       case "skipped":
         return "text-red-400/45";
+      // shape, not only colour: a dotted underline = not heard (yet)
+      case "uncertain":
+        return "text-soft-gray/45 underline decoration-dotted decoration-white/30 underline-offset-4";
+      case "substituted":
+        return "text-amber-400/80 underline decoration-wavy decoration-amber-400/40 underline-offset-4";
       default:
         return isTarget ? "text-neon-purple/85" : "text-soft-gray/45";
     }
@@ -140,6 +145,10 @@ export default function ScriptPager({
         return "Well said ✓";
       case "skipped":
         return "Skipped";
+      case "uncertain":
+        return "Not heard yet: checked again after you stop";
+      case "substituted":
+        return "Read as a different word";
       case "current":
         return "Speaking now";
       default:
