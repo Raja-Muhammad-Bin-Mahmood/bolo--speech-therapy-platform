@@ -76,6 +76,7 @@ import {
 } from "../lib/manualAnnotations";
 import { trackSessionSave } from "../lib/sessionSaveStatus";
 import * as rec from "../lib/debug/recorder";
+import * as sessionAudio from "../lib/sessionAudio";
 import { transcriptionStatusText, waitForFinals } from "../lib/finishLanes";
 import { useRecPipelineTaps, useRecTap } from "../lib/debug/useRecorderTaps";
 import { diagBanner } from "../lib/diagnosticLog";
@@ -236,6 +237,8 @@ export default function SessionScript() {
     audio.setOnAudioData((buf, startSample) => {
       ws.sendAudio(buf, startSample);
       dg.sendAudio(buf, startSample);
+      // kept in memory for the after-Stop closer listen (lib/sessionAudio)
+      sessionAudio.push(buf, startSample, audio.getSampleRate());
     });
   }, [audio, ws.sendAudio, dg.sendAudio]);
 
@@ -463,6 +466,7 @@ export default function SessionScript() {
     setPhase("processing");
     rec.review(payload);
     void rec.end("stop");
+    sessionAudio.seal(sessionId);
     setTimeout(() => {
       navigate("/analysis", { state: payload });
     }, 900);

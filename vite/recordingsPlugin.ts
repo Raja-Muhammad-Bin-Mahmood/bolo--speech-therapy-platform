@@ -74,6 +74,13 @@ export function recordingsPlugin(rootDir: string): Plugin {
           return send(res, 200, JSON.stringify(list));
         }
 
+        // Read-only: the verbatim bake-off words (recordings/<id>/verbatim/<file>).
+        if (parts.length === 3 && parts[1] === "verbatim" && req.method === "GET" && NAME.test(parts[0]) && NAME.test(parts[2]) && !run) {
+          const file = join(base, parts[0], "verbatim", parts[2]);
+          if (!resolve(file).startsWith(base) || !existsSync(file)) return send(res, 404, JSON.stringify({ error: "not found" }));
+          return send(res, 200, readFileSync(file), "application/json");
+        }
+
         if (parts.length !== 2 || !NAME.test(parts[0]) || !NAME.test(parts[1]) || (run && !NAME.test(run))) {
           return send(res, 400, JSON.stringify({ error: "bad path" }));
         }

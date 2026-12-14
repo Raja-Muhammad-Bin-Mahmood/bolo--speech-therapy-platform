@@ -18,7 +18,6 @@ import {
 } from "lucide-react";
 import Navbar from "../components/Navbar";
 import EvidenceReviewPanel from "../components/EvidenceReviewPanel";
-import SessionTranscript from "../components/SessionTranscript";
 import ManualAnnotationPanel from "../components/ManualAnnotationPanel";
 import type { SensorSession } from "../lib/sensorTypes";
 import FeedChip from "../components/FeedChip";
@@ -32,7 +31,6 @@ import {
   buildRecoveredItems,
 } from "../lib/recoveryRender";
 import type { RecoveredAnnotation } from "../lib/recoveryTypes";
-import type { TranscriptToken } from "../lib/transcriptTokens";
 import { scoreAcousticEvents, type ScoredEvent } from "../lib/evidenceFusion";
 import type { PauseEvent } from "../lib/pauseDetector";
 import { useEvidenceTuning } from "../context/EvidenceTuningContext";
@@ -44,12 +42,25 @@ import {
   getOnsetLetterHistory,
   reviewStatusOf,
   setEventReviewStatus,
+  persistEvents,
   type OfficialDisfluencyEvent,
   type ReviewStatus,
   type SessionMarker,
   type UserAccount,
 } from "../lib/manualAnnotations";
 import EventReviewList from "../components/EventReviewList";
+import MomentTranscript from "../components/MomentTranscript";
+import { Button } from "../components/ui/Button";
+import { momentCategory, momentsFromSession, reviewWords as reviewWordsOf, type SessionMoment } from "../lib/sessionMoments";
+import {
+  CLOSER_NOTICE,
+  closerConsent,
+  runCloserListen,
+  savedCloserResult,
+  setCloserConsent,
+  type CloserResult,
+} from "../lib/closerListen";
+import * as sessionAudio from "../lib/sessionAudio";
 import { useSessionSaveState } from "../lib/sessionSaveStatus";
 import * as rec from "../lib/debug/recorder";
 
@@ -305,27 +316,6 @@ export default function Analysis() {
     () => (Array.isArray(data?.transcriptTokens) ? data.transcriptTokens : []),
     [data]
   );
-  const transcriptHiddenKeys = useMemo(
-    () =>
-      Array.isArray(data?.transcriptHiddenKeys)
-        ? new Set<string>(data.transcriptHiddenKeys as string[])
-        : new Set<string>(),
-    [data]
-  );
-  // Word-tags map (SM words the live transcript colored — fillers → yellow).
-  const sessionWordTags = useMemo(() => {
-    const m = new Map<string, string>();
-    const raw: unknown = data?.wordTags;
-    if (Array.isArray(raw)) {
-      for (const entry of raw as [string, string][]) {
-        if (Array.isArray(entry) && entry.length >= 2) {
-          m.set(String(entry[0]), String(entry[1]));
-        }
-      }
-    }
-    return m;
-  }, [data]);
-
   // ── AFTER-SESSION DISFLUENCY DATA (structured, never lost) ──────────
   const sessionDisfluencies = useMemo(
     () => (Array.isArray(data?.sessionDisfluencies) ? data.sessionDisfluencies : []),
@@ -367,6 +357,9 @@ export default function Analysis() {
   // user's account; manual annotations append to this list and re-render
   // the transcript with the EXISTING disfluency styling.
   const [officialEvents, setOfficialEvents] = useState<OfficialDisfluencyEvent[]>([]);
+  // True once this session's saved events have loaded (new moment events
+  // are only added after that, so nothing is created twice).
+  const [eventsLoaded, setEventsLoaded] = useState(false);
   // Result of the session page's save (in memory; null after a reload). The
   // first load can run before those writes land, so load again once saved.
   const saveState = useSessionSaveState(sessionId);
@@ -376,7 +369,9 @@ export default function Analysis() {
     let alive = true;
     loadSessionEvents(account, sessionId)
       .then((evts) => {
-        if (alive) setOfficialEvents(evts);
+        if (!alive) return;
+        setOfficialEvents(evts);
+        setEventsLoaded(true);
       })
       .catch(() => {});
     return () => {
@@ -429,6 +424,149 @@ export default function Analysis() {
     [account]
   );
 
+  // ── CLOSER LISTEN (after Stop): verbatim words from ElevenLabs ───────
+  // Asked first ("Your recording is sent to ElevenLabs to find stammers."),
+  // then remembered. The words become the review's transcript; a reload
+  // uses the saved result instead of sending the audio again. In dev,
+  // /debug/review can attach saved bake-off words (no provider call).
+  const debugCloser = import.meta.env.DEV ? ((data?.debugCloser as CloserResult | undefined) ?? null) : null;
+  const [closer, setCloser] = useState<CloserResult | null>(() => debugCloser ?? (sessionId ? savedCloserResult(sessionId) : null));
+  const [closerBusy, setCloserBusy] = useState(false);
+  const [closerError, setCloserError] = useState<string | null>(null);
+  const [closerRemember, setCloserRemember] = useState(false);
+  const closerAudio = sessionId ? sessionAudio.sealedAudio(sessionId) : null;
+  const signedIn = !!account && !account.isLocal;
+  const canCloser = !closer && !!closerAudio && !!sessionId;
+  const startCloser = useCallback(async (remember = false) => {
+    if (!sessionId || !closerAudio || closerBusy) return;
+    if (remember) setCloserConsent(true);
+    setCloserBusy(true);
+    setCloserError(null);
+    try {
+      setCloser(await runCloserListen(sessionId, closerAudio.wav));
+    } catch (err) {
+      setCloserError((err as Error).message || "The closer listen isn't available right now.");
+    } finally {
+      setCloserBusy(false);
+    }
+  }, [sessionId, closerAudio, closerBusy]);
+  const autoCloser = closerConsent();
+  useEffect(() => {
+    if (canCloser && signedIn && closerConsent() && !closerBusy && !closerError) void startCloser();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canCloser, signedIn]);
+
+  // ── ONE MARKER PER MOMENT: the review's moments ───────────────────────
+  const reviewMoments: SessionMoment[] = useMemo(() => {
+    const tokens = Array.isArray(data?.transcriptTokens) ? data.transcriptTokens : [];
+    const hidden = Array.isArray(data?.transcriptHiddenKeys) ? (data.transcriptHiddenKeys as string[]) : [];
+    const tags = Array.isArray(data?.wordTags) ? (data.wordTags as [string, string][]) : [];
+    const acoustic = Array.isArray(data?.acousticEvents) ? data.acousticEvents : [];
+    const sensor = Array.isArray(data?.sensorEvents) ? data.sensorEvents : [];
+    return momentsFromSession({
+      tokens,
+      hiddenKeys: hidden,
+      wordTags: tags,
+      dspEvents: mergeAcousticEvents(acoustic, sensor),
+      pauseEvents: Array.isArray(data?.pauseEvents) ? data.pauseEvents : [],
+      closerWords: closer?.words,
+      // the user's own annotations are moments too (on the word they chose)
+      extraSources: officialEvents
+        .filter((e) => e.source === "manual" && reviewStatusOf(e) !== "dismissed")
+        .map((e) => {
+          const t = tokens.find((x: { id?: string }) => x.id === e.tokenId) as { startTimeMs: number; endTimeMs: number } | undefined;
+          const start = (t?.startTimeMs ?? e.timeMs) / 1000;
+          const end = (t?.endTimeMs ?? e.timeMs + 300) / 1000;
+          return { lane: "manual" as const, type: e.type, start, end, wordStartMs: closer ? undefined : Math.round(start * 1000) };
+        }),
+    });
+  }, [data, closer, officialEvents]);
+  const reviewWordList = useMemo(
+    () =>
+      reviewWordsOf({
+        tokens: Array.isArray(data?.transcriptTokens) ? data.transcriptTokens : [],
+        hiddenKeys: Array.isArray(data?.transcriptHiddenKeys) ? (data.transcriptHiddenKeys as string[]) : [],
+        closerWords: closer?.words,
+      }),
+    [data, closer]
+  );
+
+  // Each moment (not pauses) is one item in "What Bolo noticed": the saved
+  // event that matches it in time and kind, or a new suggested event.
+  const eventForMoment = useCallback(
+    (m: SessionMoment, pool: OfficialDisfluencyEvent[]) => {
+      const exact = pool.find((e) => e.tokenId === `m:${m.id}`);
+      if (exact) return exact;
+      return pool.find((e) => {
+        if (e.tokenId.startsWith("m:")) return false;
+        if (e.source === "manual" && !m.sources.some((x) => x.lane === "manual")) return false;
+        const c = momentCategory(e.type);
+        const sameKind = c === m.category || (c !== "interjection" && m.category !== "interjection" && c !== "pause");
+        const t = e.timeMs / 1000;
+        return sameKind && t >= m.start - 0.3 && t <= m.end + 0.3;
+      });
+    },
+    []
+  );
+  const momentEvents = useMemo(() => {
+    const out = new Map<string, OfficialDisfluencyEvent>();
+    for (const m of reviewMoments) {
+      if (m.category === "pause") continue;
+      const e = eventForMoment(m, officialEvents);
+      if (e) out.set(m.id, e);
+    }
+    return out;
+  }, [reviewMoments, officialEvents, eventForMoment]);
+  useEffect(() => {
+    if (!account || !sessionId || !eventsLoaded) return;
+    const missing: OfficialDisfluencyEvent[] = reviewMoments
+      .filter((m) => m.category !== "pause" && !momentEvents.has(m.id))
+      .map((m) => {
+        const word = m.word?.trim() ?? "";
+        const letter = word.toLowerCase().replace(/[^a-z]/g, "")[0] ?? null;
+        return {
+          id: `evt_${sessionId}_m_${m.id}`,
+          sessionId,
+          tokenId: `m:${m.id}`,
+          word,
+          firstLetter: m.category === "interjection" ? null : letter,
+          type: m.category === "interjection" ? "filler" : m.category,
+          timeMs: Math.round((m.wordStart ?? m.start) * 1000),
+          source: "automatic" as const,
+          reviewStatus: "suggested" as const,
+          createdAt: new Date().toISOString(),
+        };
+      });
+    if (!missing.length) return;
+    let alive = true;
+    void persistEvents(account, missing).then((res) => {
+      if (alive && res.ok) setOfficialEvents((prev) => [...prev, ...missing.filter((x) => !prev.some((p) => p.tokenId === x.tokenId))]);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [account, sessionId, eventsLoaded, reviewMoments, momentEvents]);
+  const reviewListEvents = useMemo(() => {
+    const fromMoments = [...new Set(momentEvents.values())];
+    const manual = officialEvents.filter((e) => e.source === "manual" && !fromMoments.includes(e));
+    return [...fromMoments, ...manual];
+  }, [momentEvents, officialEvents]);
+  const certaintyOfEvent = useCallback(
+    (e: OfficialDisfluencyEvent) => {
+      if (e.source === "manual") return undefined;
+      const m = reviewMoments.find((x) => momentEvents.get(x.id) === e);
+      return m?.certainty;
+    },
+    [reviewMoments, momentEvents]
+  );
+  const momentStatus = useCallback(
+    (m: SessionMoment) => {
+      const e = momentEvents.get(m.id);
+      return e ? reviewStatusOf(e) : undefined;
+    },
+    [momentEvents]
+  );
+
   // ── COMMON ONSETS (account-level onset-letter data) ───────────────────
   // The SAME saved records that drive the manual-annotation review — loaded
   // for the personalized-exercise entry point. Nothing is re-detected.
@@ -452,48 +590,6 @@ export default function Analysis() {
   // "script" or "closer". Carried to the training system so completions are
   // attributed to the session that produced them.
   const sessionMode: string = data?.mode ?? "free";
-
-  // Merge official events (auto + manual) onto the transcript tokens so a
-  // manual annotation immediately renders with the EXISTING disfluency
-  // styling (amber filler chip / purple stutter-like underline).
-  const manualAnnotatedTokenIds = useMemo(
-    () => new Set(officialEvents.map((e) => e.tokenId)),
-    [officialEvents]
-  );
-  const enrichedTokens = useMemo(() => {
-    if (transcriptTokens.length === 0 || manualAnnotatedTokenIds.size === 0) {
-      return transcriptTokens;
-    }
-    return transcriptTokens.map((t: TranscriptToken) => {
-      if (!manualAnnotatedTokenIds.has(t.id)) return t;
-      const forToken = officialEvents.filter((e) => e.tokenId === t.id);
-      // A kept (non-dismissed) event wins; a manual one over an automatic one.
-      const evt =
-        forToken.find((e) => e.source === "manual" && reviewStatusOf(e) !== "dismissed") ??
-        forToken.find((e) => reviewStatusOf(e) !== "dismissed");
-      if (!evt) {
-        // Every event on this word was dismissed by the user: show it as an
-        // ordinary word, whatever the live detector tagged.
-        if (forToken.length === 0) return t;
-        // (`locked` also reads as "disfluent" to the transcript renderer.)
-        return { ...t, disfluency: null, isDisfluency: false, disfluencyType: undefined, locked: false };
-      }
-      return {
-        ...t,
-        // Attach the structured disfluency tag so the existing renderer
-        // applies the purple underline / amber filler exactly as if it had
-        // been detected live.
-        disfluency: {
-          type: evt.type,
-          confidence: 1,
-        },
-        isDisfluency: true,
-        locked: true,
-        firstLetter:
-          evt.firstLetter != null ? evt.firstLetter : t.firstLetter,
-      };
-    });
-  }, [transcriptTokens, officialEvents, manualAnnotatedTokenIds]);
 
   const TAG_STYLES: Record<string, string> = {
     filler: "text-amber-300/90 bg-amber-300/10",
@@ -1320,8 +1416,11 @@ export default function Analysis() {
           </motion.div>
         )}
 
-        {/* ── AFTER-SESSION TRANSCRIPT (single source of truth) ──────── */}
-        {transcriptTokens.length > 0 && (
+        {/* ── AFTER-SESSION TRANSCRIPT: one marker per moment ───────────
+            The closer listen's verbatim words when there are any, else the
+            SAVED live transcript; every moment (lib/sessionMoments) is one
+            marker on its word or in its gap. */}
+        {(transcriptTokens.length > 0 || reviewWordList.length > 0) && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -1334,39 +1433,54 @@ export default function Analysis() {
                 Your Transcript
               </h3>
               <span className="ml-auto text-[10px] text-soft-gray/50">
-                {transcriptTokens.length} tokens · same as live
+                {closer
+                  ? `closer listen (${closer.provider === "elevenlabs" ? "ElevenLabs" : "AssemblyAI"}) · ${reviewWordList.length} words`
+                  : `${transcriptTokens.length} tokens · same as live`}
               </span>
             </div>
 
-            {/* Legend */}
-            <div className="flex flex-wrap gap-1.5 mb-3">
-              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-amber-300/90 bg-amber-300/10">
-                <span className="w-2 h-2 rounded-sm bg-amber-300/70" />
-                filler (yellow)
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-[#BD8CFF]/90 bg-[#BD8CFF]/10">
-                <span className="w-2 h-2 rounded-sm bg-[#BD8CFF]/70" />
-                stutter / block / prolongation
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-soft-gray/60 bg-white/5">
-                badges = pauses · feed chips = detected events
-              </span>
+            {/* The closer listen: asked first, then remembered */}
+            {canCloser && (
+              <div className="mb-3 rounded-xl bg-white/5 border border-white/10 px-3 py-2.5 text-xs text-soft-gray/80" role="note" data-testid="closer-notice">
+                <p className="font-medium text-white">{CLOSER_NOTICE}</p>
+                {!signedIn ? (
+                  <p className="mt-1 text-soft-gray/70">Sign in to get a closer listen for stammers.</p>
+                ) : closerBusy ? (
+                  <p className="mt-1 text-soft-gray/70" aria-live="polite">Listening closely…</p>
+                ) : autoCloser && !closerError ? null : (
+                  <div className="mt-2 flex flex-wrap items-center gap-3">
+                    <Button variant="glass" size="sm" onClick={() => void startCloser(closerRemember)}>
+                      {closerError ? "Try again" : "Find stammers"}
+                    </Button>
+                    <label className="inline-flex items-center gap-1.5 text-soft-gray/80">
+                      <input type="checkbox" checked={closerRemember} onChange={(e) => setCloserRemember(e.target.checked)} />
+                      Always do this after a session
+                    </label>
+                    {closerError && <span className="text-amber-200/90" role="alert">{closerError}</span>}
+                  </div>
+                )}
+              </div>
+            )}
+            {closer && !closer.debug && autoCloser && (
+              <p className="mb-3 text-[11px] text-soft-gray/60">
+                {CLOSER_NOTICE}{" "}
+                <button type="button" className="underline hover:text-white" onClick={() => setCloserConsent(false)}>
+                  Ask me first next time
+                </button>
+              </p>
+            )}
+
+            {/* Legend: state in text and line style, never colour alone */}
+            <div className="flex flex-wrap gap-1.5 mb-3 text-[10px] text-soft-gray/70">
+              <span className="px-2 py-0.5 rounded-full bg-white/5">one marker per moment, named in text</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5"><span className="border-b-2 border-solid border-current">solid</span> = likely</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5"><span className="border-b-2 border-dashed border-current">dashed</span> "possible" = one signal only</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5">✓ = you confirmed</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5">blocks and pauses sit between words</span>
             </div>
 
-            {/* The SAVED live transcript — replayed, never re-generated.
-                `enrichedTokens` = saved tokens + manual annotations merged
-                in with the structured disfluency tag, so a confirmed manual
-                annotation renders with the EXISTING styling immediately. */}
-            <div className="bg-white/5 rounded-xl p-4 max-h-64 overflow-y-auto leading-relaxed text-sm">
-              <SessionTranscript
-                tokens={enrichedTokens}
-                wordTags={sessionWordTags}
-                pauseEvents={pauseEvents}
-                events={feedEvents}
-                recovered={recoveredAnnotations}
-                hiddenKeys={transcriptHiddenKeys}
-                markers={markers}
-              />
+            <div className="bg-white/5 rounded-xl p-4 max-h-80 overflow-y-auto">
+              <MomentTranscript words={reviewWordList} moments={reviewMoments} statusOf={momentStatus} />
             </div>
 
             {/* Structured disfluency data — saved, never lost */}
@@ -1422,7 +1536,7 @@ export default function Analysis() {
         )}
 
         {/* ── What Bolo noticed: confirm / dismiss each suggestion ─────── */}
-        {officialEvents.length > 0 && (
+        {reviewListEvents.length > 0 && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -1430,9 +1544,10 @@ export default function Analysis() {
             className="mb-8"
           >
             <EventReviewList
-              events={officialEvents}
+              events={reviewListEvents}
               onReview={handleReview}
               canSave={!!account}
+              certaintyOf={certaintyOfEvent}
             />
           </motion.div>
         )}

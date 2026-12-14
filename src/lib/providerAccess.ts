@@ -15,14 +15,15 @@
 import { SUPABASE_URL, db } from "./supabase";
 import { replayFakesProviders } from "./debug/replay";
 
-export type ProviderFunction = "deepgram-token" | "speechmatics-token" | "gemini-live-token" | "closer-report";
-export type ProviderFeature = "transcription" | "conversation" | "report";
+export type ProviderFunction = "deepgram-token" | "speechmatics-token" | "gemini-live-token" | "closer-report" | "verbatim-transcript";
+export type ProviderFeature = "transcription" | "conversation" | "report" | "closer";
 export type ProviderFailureKind = "sign-in" | "daily-limit" | "network" | "unavailable";
 
 export const SIGN_IN_MESSAGES: Record<ProviderFeature, string> = {
   transcription: "Sign in to use live transcription",
   conversation: "Sign in to use live conversation practice",
   report: "Sign in to get the AI call report",
+  closer: "Sign in to get a closer listen for stammers",
 };
 export const DAILY_LIMIT_MESSAGE = "Daily limit reached; try again tomorrow";
 export const NETWORK_MESSAGE = "Couldn't reach Bolo's servers. Check your connection and try again.";

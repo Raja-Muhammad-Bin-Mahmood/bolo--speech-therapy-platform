@@ -76,6 +76,7 @@ import {
 } from "../lib/manualAnnotations";
 import { trackSessionSave } from "../lib/sessionSaveStatus";
 import * as rec from "../lib/debug/recorder";
+import * as sessionAudio from "../lib/sessionAudio";
 import { transcriptionStatusText, waitForFinals } from "../lib/finishLanes";
 import { momentsFromSession } from "../lib/sessionMoments";
 import { useRecPipelineTaps } from "../lib/debug/useRecorderTaps";
@@ -450,6 +451,8 @@ export default function RecordingSession() {
     audio.setOnAudioData((buf, startSample) => {
       ws.sendAudio(buf, startSample);
       dg.sendAudio(buf, startSample);
+      // kept in memory for the after-Stop closer listen (lib/sessionAudio)
+      sessionAudio.push(buf, startSample, audio.getSampleRate());
     });
   }, [audio, ws.sendAudio, dg.sendAudio]);
 
@@ -759,6 +762,7 @@ export default function RecordingSession() {
       };
       rec.review(reviewState);
       void rec.end("stop");
+      sessionAudio.seal(sessionId);
       navigate("/analysis", { state: reviewState });
     }, 900);
   }, [ws, acoustic, sensor, pace, selectedTopic, navigate, saveSessionData, recovery.annotations, mergedFinalChunks, disfluencyCollector]);

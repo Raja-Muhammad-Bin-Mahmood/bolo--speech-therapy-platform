@@ -23,7 +23,7 @@
  *
  * Detected moments stay suggestions until the user confirms them.
  */
-import { verbatimEvents } from "./verbatimEvents";
+import { verbatimEvents, type VWord } from "./verbatimEvents";
 
 export type MomentCategory =
   | "interjection"
@@ -74,8 +74,17 @@ export function momentCategory(raw: string): MomentCategory {
 }
 
 /** verbatim = a provider kept a part-word ("per per per Paris"):
- *  src/lib/verbatimEvents.ts on the Speechmatics final words. */
-export type MomentLane = "dsp" | "tag" | "token" | "pause" | "verbatim";
+ *  src/lib/verbatimEvents.ts on the Speechmatics final words.
+ *  closer = the after-Stop closer listen (ElevenLabs Scribe v2, verbatim),
+ *  read with the same rules. */
+export type MomentLane = "dsp" | "tag" | "token" | "pause" | "verbatim" | "closer" | "manual";
+
+/** How sure Bolo is, shown before the user answers:
+ *  likely   two lanes agree, or a provider tagged the word itself;
+ *  possible one weak lane alone: the closer listen alone, or the acoustic
+ *           lane alone (silence or a held sound with no word evidence).
+ *  Either way it stays a suggestion until the user confirms it. */
+export type MomentCertainty = "likely" | "possible";
 
 /** One raw report from one lane (times in seconds, session clock). */
 export interface MomentSource {
@@ -111,6 +120,7 @@ export interface SessionMoment {
   start: number;
   end: number;
   sources: MomentSource[];
+  certainty: MomentCertainty;
 }
 
 /** At least this share of a block inside one word puts it on that word. */
@@ -127,6 +137,28 @@ function overlapShare(s: { start: number; end: number }, w: MomentWord): number 
 
 function norm(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9']/g, "");
+}
+
+/** The words moments are anchored to, in order (empty words dropped).
+ *  wordIndex / afterIndex index into THIS list. */
+export function momentWords(wordsIn: readonly MomentWord[]): MomentWord[] {
+  return [...wordsIn].filter((w) => norm(w.text) !== "").sort((a, b) => a.start - b.start);
+}
+
+const WEAK_ALONE = new Set<MomentLane>(["closer", "dsp"]);
+/** Kinds a verbatim transcript can see (blocks and prolongations it can't). */
+const TEXT_KINDS = new Set<MomentCategory>(["sound_repetition", "word_repetition", "revision", "interjection", "fragment"]);
+const LIVE_LANES = new Set<MomentLane>(["token", "tag", "dsp"]);
+export function certaintyOf(sources: readonly MomentSource[], category?: MomentCategory, afterCloser = false): MomentCertainty {
+  const lanes = new Set(sources.map((s) => s.lane));
+  if (lanes.has("manual")) return "likely";
+  if (lanes.size === 1 && WEAK_ALONE.has([...lanes][0])) return "possible";
+  // A block needs struggle evidence: one live lane alone is a guess.
+  if (category === "block" && lanes.size === 1 && LIVE_LANES.has([...lanes][0])) return "possible";
+  // After the closer listen, a text-kind event it didn't hear, reported
+  // only by the live lanes, is a guess.
+  if (afterCloser && category && TEXT_KINDS.has(category) && [...lanes].every((l) => LIVE_LANES.has(l))) return "possible";
+  return "likely";
 }
 
 function wordKey(w: MomentWord): string {
@@ -161,8 +193,8 @@ function bestWord(words: MomentWord[], s: MomentSource): { idx: number; share: n
   return { idx, share };
 }
 
-export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly MomentSource[]): SessionMoment[] {
-  const words = [...wordsIn].filter((w) => norm(w.text) !== "").sort((a, b) => a.start - b.start);
+export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly MomentSource[], opts: { afterCloser?: boolean } = {}): SessionMoment[] {
+  const words = momentWords(wordsIn);
   const byId = new Map<string, SessionMoment>();
 
   for (const s of sourcesIn) {
@@ -191,7 +223,7 @@ export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly
       prev.start = Math.min(prev.start, s.start);
       prev.end = Math.max(prev.end, s.end);
     } else {
-      byId.set(id, { id, category, start: s.start, end: s.end, sources: [s], ...m } as SessionMoment);
+      byId.set(id, { id, category, start: s.start, end: s.end, sources: [s], certainty: "likely", ...m } as SessionMoment);
     }
   }
 
@@ -215,13 +247,22 @@ export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly
       m.wordIndex === runEnd + 1 &&
       norm(words[m.wordIndex!].text) === norm(words[last.wordIndex!].text);
     const repetitionRun = sameRun && (m.category === "word_repetition" || m.category === "sound_repetition");
+    // a restart spans words: restart reports on neighbouring words are one
+    const restartRun =
+      last != null &&
+      m.category === "revision" &&
+      last.category === "revision" &&
+      m.anchor === "word" &&
+      last.anchor === "word" &&
+      runEnd != null &&
+      m.wordIndex === runEnd + 1;
     const fillerEcho =
       sameRun &&
       m.category === "interjection" &&
       words[m.wordIndex!].provider != null &&
       words[last!.wordIndex!].provider != null &&
       words[m.wordIndex!].provider !== words[last!.wordIndex!].provider;
-    if (last && (repetitionRun || fillerEcho)) {
+    if (last && (repetitionRun || fillerEcho || restartRun)) {
       last.sources.push(...m.sources);
       last.start = Math.min(last.start, m.start);
       last.end = Math.max(last.end, m.end);
@@ -232,6 +273,7 @@ export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly
     merged.push(m);
     lastOf.set(m.category, m);
   }
+  for (const m of merged) m.certainty = certaintyOf(m.sources, m.category, opts.afterCloser);
   return merged.sort((a, b) => a.start - b.start);
 }
 
@@ -274,17 +316,27 @@ export function momentsFromSession(p: {
   wordTags?: Iterable<[string, string]>;
   dspEvents?: readonly TimedEvent[];
   pauseEvents?: readonly PauseLike[];
+  /** After Stop: the closer listen's verbatim words (session clock). When
+   *  given, they are the words the review shows; the live lanes attach to
+   *  them by time. */
+  closerWords?: readonly VWord[];
+  /** more reports to merge in (the user's own annotations: lane "manual") */
+  extraSources?: readonly MomentSource[];
 }): SessionMoment[] {
   const hidden = p.hiddenKeys instanceof Set ? p.hiddenKeys : new Set(p.hiddenKeys ?? []);
   const shown = p.tokens.filter(
     (t) => !(t.source === "speechmatics" && hidden.has(`${t.startTimeMs}-${t.endTimeMs}`))
   );
-  const words: MomentWord[] = shown.map((t) => ({ text: t.word, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, provider: t.source }));
+  const closer = p.closerWords && p.closerWords.length ? p.closerWords : null;
+  const words = reviewWords(p);
+  // On the closer words a live lane's own word key no longer names a shown
+  // word: those sources attach by time instead.
+  const onLive = (ms: number) => (closer ? undefined : ms);
   const sources: MomentSource[] = [];
   const smShown = new Set(shown.filter((t) => t.source === "speechmatics").map((t) => `${t.startTimeMs}-${t.endTimeMs}`));
   for (const t of shown) {
     const type = t.disfluency?.type ?? (t.isDisfluency ? t.disfluencyType : undefined);
-    if (type) sources.push({ lane: "token", type, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, wordStartMs: Math.round(t.startTimeMs) });
+    if (type) sources.push({ lane: "token", type, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, wordStartMs: onLive(Math.round(t.startTimeMs)) });
   }
   for (const [key, tag] of p.wordTags ?? []) {
     if (!smShown.has(key)) continue; // a tag on a word the transcript doesn't show isn't on screen
@@ -292,15 +344,31 @@ export function momentsFromSession(p: {
     if (!Number.isFinite(s)) continue;
     // Blocks are never word tags: they become gap moments via the DSP lane.
     if (momentCategory(tag) === "block") continue;
-    sources.push({ lane: "tag", type: tag, start: s / 1000, end: (Number.isFinite(e) ? e : s) / 1000, wordStartMs: Math.round(s) });
+    sources.push({ lane: "tag", type: tag, start: s / 1000, end: (Number.isFinite(e) ? e : s) / 1000, wordStartMs: onLive(Math.round(s)) });
   }
   for (const e of p.dspEvents ?? []) sources.push({ lane: "dsp", type: e.type, start: e.startTime, end: e.endTime });
   sources.push(...partWordSources(p.tokens, words));
+  if (closer) sources.push(...closerSources(closer));
+  sources.push(...(p.extraSources ?? []));
   for (const pe of p.pauseEvents ?? []) {
     if (pe.shouldColor === false) continue;
     sources.push({ lane: "pause", type: pe.type, start: pe.startTime, end: pe.endTime });
   }
-  return buildMoments(words, sources);
+  return buildMoments(words, sources, { afterCloser: !!closer });
+}
+
+/** The words the review shows (before momentWords' filter): the closer
+ *  listen's words when there are any, else the shown live tokens. */
+export function reviewWords(p: {
+  tokens: readonly TokenLike[];
+  hiddenKeys?: readonly string[] | ReadonlySet<string>;
+  closerWords?: readonly VWord[];
+}): MomentWord[] {
+  if (p.closerWords && p.closerWords.length) return p.closerWords.map((w) => ({ text: w.text, start: w.start, end: w.end, provider: "closer" }));
+  const hidden = p.hiddenKeys instanceof Set ? p.hiddenKeys : new Set(p.hiddenKeys ?? []);
+  return p.tokens
+    .filter((t) => !(t.source === "speechmatics" && hidden.has(`${t.startTimeMs}-${t.endTimeMs}`)))
+    .map((t) => ({ text: t.word, start: t.startTimeMs / 1000, end: t.endTimeMs / 1000, provider: t.source }));
 }
 
 /** Speechmatics part-words and fragments as evidence (Phase 3). Only real
@@ -324,4 +392,14 @@ function partWordSources(tokens: readonly TokenLike[], shown: readonly MomentWor
     );
   }
   return out;
+}
+
+/** The closer listen read with the shared rules. The words are the shown
+ *  words here, so an event with a target sits on that word. */
+function closerSources(words: readonly VWord[]): MomentSource[] {
+  return verbatimEvents(words).map((e) =>
+    e.target && e.type !== "revision"
+      ? { lane: "closer" as const, type: e.type, start: e.start, end: e.end, wordStartMs: Math.round(e.target.start * 1000) }
+      : { lane: "closer" as const, type: e.type, start: e.start, end: e.end }
+  );
 }

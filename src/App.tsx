@@ -16,6 +16,8 @@ import { useDisplayPrefs } from "./lib/displayPrefs";
 
 // Dev-only ground-truth labelling for debug recordings (not in production builds).
 const LabelRecording = import.meta.env.DEV ? lazy(() => import("./pages/debug/LabelRecording")) : null;
+// Dev-only: open the review screen for a saved debug recording.
+const ReviewRecording = import.meta.env.DEV ? lazy(() => import("./pages/debug/ReviewRecording")) : null;
 
 export default function App() {
   // Reduced motion: the OS setting ("user") unless Bolo's own toggle forces it.
@@ -40,6 +42,16 @@ export default function App() {
                   element={
                     <Suspense fallback={null}>
                       <LabelRecording />
+                    </Suspense>
+                  }
+                />
+              )}
+              {ReviewRecording && (
+                <Route
+                  path="/debug/review"
+                  element={
+                    <Suspense fallback={null}>
+                      <ReviewRecording />
                     </Suspense>
                   }
                 />

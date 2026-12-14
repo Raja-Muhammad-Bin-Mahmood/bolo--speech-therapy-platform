@@ -28,6 +28,8 @@ const TYPE_LABELS: Record<string, string> = {
   phrase_repetition: "Phrase repetition",
   prolongation: "Prolongation",
   filler: "Filler word",
+  interjection: "Filler word",
+  revision: "Restart",
 };
 
 const STATUS_META: Record<
@@ -81,12 +83,15 @@ interface EventReviewListProps {
   ) => Promise<string | null>;
   /** False when nobody is signed in — review can't be saved. */
   canSave: boolean;
+  /** "possible" = only one weak signal found it (shown as text, not colour). */
+  certaintyOf?: (e: OfficialDisfluencyEvent) => "likely" | "possible" | undefined;
 }
 
 export default function EventReviewList({
   events,
   onReview,
   canSave,
+  certaintyOf,
 }: EventReviewListProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -167,6 +172,9 @@ export default function EventReviewList({
                   </span>
                 )}
                 <span className="text-soft-gray/70"> · {typeLabel(e.type)}</span>
+                {certaintyOf?.(e) === "possible" && (
+                  <span className="text-soft-gray/60"> · possible (one signal only)</span>
+                )}
                 {e.source === "manual" && (
                   <span className="text-soft-gray/50"> · added by you</span>
                 )}
