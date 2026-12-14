@@ -10,7 +10,9 @@
  *
  * No provider calls: each recording is replayed from its saved WAV and saved
  * provider messages (scripts/replayRecording.mjs; needs `npm run dev` and the
- * installed Chrome). Expected outcomes come from each recording's labels.json.
+ * installed Chrome). Expected outcomes come from each recording's automatic
+ * answer key, autolabels.json (`npm run score:verbatim -- --write`), or
+ * labels.json where there is none.
  *
  * The baseline lives in recordings/regression.json, next to the recordings
  * (gitignored: the user's voice, transcripts and labels never leave this
@@ -64,7 +66,7 @@ for (const id of ids) {
     }
     const out = sh("npm", ["run", "-s", "check:rec", "--", id, "--run", RUN]);
     const line = out.split("\n").find((l) => l.startsWith("JSON "));
-    if (!line) throw new Error(`no labelled result for ${id} (does it have labels.json?)`);
+    if (!line) throw new Error(`no labelled result for ${id} (does it have autolabels.json or labels.json?)`);
     const r = JSON.parse(line.slice(5));
     const prev = results[id];
     results[id] = prev

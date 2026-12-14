@@ -106,6 +106,8 @@ interface KeyEvent extends Span {
   origin: "script" | "natural";
   /** the word it belongs to (script: key word; natural: the attempted word) */
   word: Span | null;
+  /** script events: index into the key words (null for a gap) */
+  wordIndex?: number | null;
   gap: boolean;
   sources: string[];
   via?: string;
@@ -215,7 +217,21 @@ for (const id of readdirSync(root).sort()) {
       if (e.where === "gapBefore") span = { start: prev ? prev.end : Math.max(0, w.start - 1.2), end: w.start };
       else if (e.type === "sound_repetition" || e.type === "prolongation") span = { start: prev ? Math.min(prev.end, w.start) : Math.max(0, w.start - 1.5), end: w.end };
       else span = { start: w.start, end: keyWords[e.to ?? e.from].end };
-      scriptEvents.push({ id: `key-${script.id}-e${i}`, type: e.type, ...span, origin: "script", word: e.where === "on" ? w : null, gap: e.where === "gapBefore", sources: ["script"] });
+      if (e.type === "word_repetition") {
+        // the whole run of that word as said ("we, we, we, we, we, we"), not
+        // just as many copies as the script has
+        for (const t of TIMERS) {
+          const j = best!.maps.get(t)!.get(e.from);
+          const l = best!.lex.get(t)!;
+          if (j == null) continue;
+          let a = j;
+          let b = j;
+          while (a > 0 && l[a - 1].text === l[j].text && l[a].start - l[a - 1].end < 2) a--;
+          while (b + 1 < l.length && l[b + 1].text === l[j].text && l[b + 1].start - l[b].end < 2) b++;
+          span = { start: Math.min(span.start, l[a].start), end: Math.max(span.end, l[b].end) };
+        }
+      }
+      scriptEvents.push({ id: `key-${script.id}-e${i}`, type: e.type, ...span, origin: "script", word: e.where === "on" ? w : null, wordIndex: e.where === "on" ? e.from : null, gap: e.where === "gapBefore", sources: ["script"] });
     });
     for (const wi of script.pausesBefore) pauses.push({ start: keyWords[wi - 1]?.end ?? 0, end: keyWords[wi].start });
   }
@@ -442,7 +458,7 @@ if (WRITE) {
       coverage: +r.coverage.toFixed(2),
       words: r.keyWords.map((w) => ({ text: w.text, start: +w.start.toFixed(3), end: +w.end.toFixed(3), guessed: w.guessed || undefined })),
       events: [
-        ...r.scriptEvents.map((e) => ({ id: e.id, type: e.type, start: +e.start.toFixed(3), end: +e.end.toFixed(3), origin: "script", gap: e.gap || undefined })),
+        ...r.scriptEvents.map((e) => ({ id: e.id, type: e.type, start: +e.start.toFixed(3), end: +e.end.toFixed(3), origin: "script", word: e.wordIndex ?? null, gap: e.gap || undefined })),
         ...r.userTruth.map((e) => ({ id: e.id, type: e.type, start: +e.start.toFixed(3), end: +e.end.toFixed(3), origin: "natural", via: e.via })),
         ...r.clusters.map((c, i) => ({
           id: `auto-${Math.round(c.start * 1000)}-${i}`,

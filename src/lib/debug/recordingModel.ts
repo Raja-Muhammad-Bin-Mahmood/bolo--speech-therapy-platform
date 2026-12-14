@@ -278,6 +278,48 @@ export function eventOrigin(e: LabelEvent): "script" | "natural" {
   return e.origin ?? (/^T\d+-[ep]\d+$/.test(e.id) ? "script" : "natural");
 }
 
+/** recordings/<id>/autolabels.json, written by `npm run score:verbatim -- --write`:
+ *  the automatic answer key (script events timed from verbatim words;
+ *  natural stammers where 2+ of AssemblyAI, ElevenLabs, Speechmatics agree;
+ *  the user's own answers win). */
+export interface AutoLabels {
+  version: 1;
+  recordingId: string;
+  script: string | null;
+  words: (LabelWord & { guessed?: boolean })[];
+  events: {
+    id: string;
+    type: string;
+    start: number;
+    end: number;
+    origin: "script" | "natural";
+    word?: number | null;
+    status?: "unsure";
+    sources?: string[];
+  }[];
+  pauses: { start: number; end: number }[];
+}
+
+/** The automatic answer key in the Labels shape the evaluator reads.
+ *  Unsure events become candidates: neither truth nor false alarms. */
+export function labelsFromAuto(a: AutoLabels): Labels {
+  const known = new Set<string>(LABEL_TYPES);
+  const events: LabelEvent[] = a.events
+    .filter((e) => known.has(e.type))
+    .map((e) => ({
+      id: e.id,
+      type: e.type as LabelType,
+      start: e.start,
+      end: e.end,
+      word: e.word ?? null,
+      certain: e.status !== "unsure",
+      origin: e.origin,
+      ...(e.status === "unsure" ? { status: "candidate" as const } : {}),
+    }));
+  a.pauses.forEach((p, i) => events.push({ id: `pause-${i}`, type: "pause", start: p.start, end: p.end, word: null, certain: true, origin: "script" }));
+  return { version: 1, recordingId: a.recordingId, words: a.words.map(({ text, start, end }) => ({ text, start, end })), events: events.sort((x, y) => x.start - y.start), updatedAt: "" };
+}
+
 export interface Labels {
   version: 1;
   recordingId: string;

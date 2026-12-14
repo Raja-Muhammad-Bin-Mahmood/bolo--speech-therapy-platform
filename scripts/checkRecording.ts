@@ -4,17 +4,21 @@
  *   npm run check:rec -- [<id>|latest] [--script T1..T10] [--run <replayRun>]
  *
  * Prints the timing facts (what each provider heard, clock offsets), then:
- *   --script  pre-fills recordings/<id>/labels.json from the test script
- *             (only if there are no labels yet, or they were pre-filled
- *             before) and gives a one-line verdict against its Expect line.
- *   labels    if labels.json exists, scores the app's moments against it.
+ *   --script  records which test script was read (test.json). The answer
+ *             key no longer comes from here: see below.
+ *   labels    scores the app's moments against the automatic answer key,
+ *             recordings/<id>/autolabels.json (`npm run score:verbatim --
+ *             --write`: script events timed from verbatim words, natural
+ *             stammers where 2+ sources agree, the user's own answers win;
+ *             unsure spots count neither way). Falls back to labels.json
+ *             when a recording has no autolabels.json.
  * --run evaluates the app output of a replay run instead of the live one.
  * Offline: reads files only.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { appTokens, eventOrigin, parseLines, providerWords, recTiming, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
-import { appMoments, countBy, evaluateLabels, liveMomentIds, normWord, prefillLabels, truthWords } from "../src/lib/debug/evaluate";
+import { appTokens, eventOrigin, labelsFromAuto, parseLines, providerWords, recTiming, type AutoLabels, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
+import { appMoments, countBy, evaluateLabels, liveMomentIds, normWord } from "../src/lib/debug/evaluate";
 import { testScript } from "../src/lib/debug/testScripts";
 
 const root = process.cwd();
@@ -127,23 +131,16 @@ console.log(`  app markers: ${countBy(moments, (m) => `${m.source}:${m.raw}`)}`)
 
 const scriptId = flag("--script");
 const labelsPath = join(dir, "labels.json");
+const autoPath = join(dir, "autolabels.json");
 if (scriptId) {
   const script = testScript(scriptId);
   if (!script) throw new Error(`unknown script ${scriptId}`);
   writeFileSync(join(dir, "test.json"), JSON.stringify({ script: script.id }, null, 2));
-  const prov = pw.deepgram.length ? pw.deepgram : pw.speechmatics;
-  const words = truthWords(script, prov, meta.durationSec);
-  const existing = existsSync(labelsPath) ? (JSON.parse(readFileSync(labelsPath, "utf8")) as Labels & { prefilledFrom?: string }) : null;
-  // Never overwrite the user's own work: candidates, confirmed natural
-  // stammers and rejections live in the same file (Phase 3).
-  const ownWork = existing?.events.some((e) => e.status != null || eventOrigin(e) === "natural");
-  if (!existing || (existing.prefilledFrom && !ownWork)) {
-    writeFileSync(labelsPath, JSON.stringify(prefillLabels(id, script, words), null, 2));
-    console.log(`  labels.json pre-filled from ${script.id}; words not heard by the provider (times guessed): ${words.filter((w) => w.guessed).map((w) => w.text).join(", ") || "none"}`);
-  } else {
-    console.log("  labels.json already edited by hand — kept as is");
-  }
+  console.log(`  test.json: ${script.id}. Answer key: npm run -s score:verbatim -- --write (needs the verbatim words)`);
 }
+const auto = existsSync(autoPath) ? (JSON.parse(readFileSync(autoPath, "utf8")) as AutoLabels) : null;
+const truth: Labels | null = auto ? labelsFromAuto(auto) : existsSync(labelsPath) ? (JSON.parse(readFileSync(labelsPath, "utf8")) as Labels) : null;
+console.log(`  answer key: ${auto ? `autolabels.json (${auto.script ? `script ${auto.script}` : "free speech"})` : truth ? "labels.json (no autolabels.json yet)" : "none"}`);
 
 // Stable ids (Phase 2): how many moments the live view showed at Stop kept
 // their id in the review.
@@ -155,13 +152,13 @@ if (idsKept) {
   console.log(`  moment ids: ${idsKept.kept}/${idsKept.live} live moments kept their id in the review${lost.length ? ` (changed: ${lost.join(", ")})` : ""}`);
 }
 
-if (existsSync(labelsPath)) {
-  const labels = JSON.parse(readFileSync(labelsPath, "utf8")) as Labels;
+if (truth) {
+  const labels = truth;
   const r = evaluateLabels(labels, moments, pw.deepgram.length || pw.speechmatics.length);
   const expected = r.hits.length + r.misses.length;
   const right = r.hits.filter((h) => h.placement === "right").length;
   const pass = r.misses.length === 0 && r.falseAlarms.length === 0 && right === r.hits.length;
-  const name = scriptId ? testScript(scriptId)!.id : (JSON.parse(existsSync(join(dir, "test.json")) ? readFileSync(join(dir, "test.json"), "utf8") : "{}").script ?? id);
+  const name = auto?.script ?? (scriptId ? testScript(scriptId)!.id : (JSON.parse(existsSync(join(dir, "test.json")) ? readFileSync(join(dir, "test.json"), "utf8") : "{}").script ?? id));
   console.log("");
   console.log(
     `RESULT ${name}: ${invalid ? "INVALID (re-record)" : pass ? "PASS" : "FAIL"} — found ${r.hits.length}/${expected} expected (${right} on the right word/gap), ` +

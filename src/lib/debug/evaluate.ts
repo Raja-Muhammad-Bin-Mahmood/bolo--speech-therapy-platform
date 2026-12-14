@@ -272,13 +272,24 @@ export function evaluateLabels(labels: Labels, moments: AppMoment[], wordsHeard:
       // A gap event drawn on the word BEFORE the gap is misplaced.
       const prevWordEnd = Math.max(-Infinity, ...labels.words.filter((w) => w.end <= ev.start + 0.05).map((w) => w.end));
       if (by.every((m) => (m.source === "tag" || m.source === "token") && m.end <= ev.start + 0.05 && m.end >= prevWordEnd - 0.05)) placement = "wrong-word";
+    } else if (ev.type === "word_repetition") {
+      // every word of the run is the repeated word: on any of them is right
+      if (by.every((m) => (m.source === "tag" || m.source === "token") && Math.min(m.end, ev.end) - Math.max(m.start, ev.start) <= 0)) placement = "wrong-word";
     } else {
       const w = labels.words[ev.word];
       if (w && by.every((m) => (m.source === "tag" || m.source === "token") && Math.min(m.end, w.end) - Math.max(m.start, w.start) <= 0)) placement = "wrong-word";
     }
     hits.push({ expected: ev, by, placement });
   }
-  const falseAlarms = moments.filter((m) => !used.has(m) && (STUTTER_LIKE.has(m.category) || m.category === "interjection"));
+  // Spots nobody has decided yet (unsure, unanswered candidates) are
+  // neither truth nor false alarms.
+  const open = labels.events.filter((e) => e.status === "candidate");
+  const falseAlarms = moments.filter(
+    (m) =>
+      !used.has(m) &&
+      (STUTTER_LIKE.has(m.category) || m.category === "interjection") &&
+      !open.some((o) => Math.min(m.end, o.end + TOL) - Math.max(m.start, o.start - TOL) > 0)
+  );
   const pauseChips = moments.filter((m) => m.category === "pause");
   // markers per moment: cluster everything the user could see by overlap
   let maxMarkers = 0;
