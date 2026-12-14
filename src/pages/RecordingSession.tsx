@@ -29,7 +29,8 @@ import {
 } from "lucide-react";
 import Navbar from "../components/Navbar";
 import TopicDrum from "../components/TopicDrum";
-import TranscriptionChunks from "../components/TranscriptionChunks";
+import { LiveTranscriptLine } from "../components/TranscriptionChunks";
+import { Button } from "../components/ui/Button";
 import PillBarsWaveform from "../components/PillBarsWaveform";
 import NeonTimer from "../components/NeonTimer";
 import PaceMeter from "../components/PaceMeter";
@@ -951,41 +952,6 @@ export default function RecordingSession() {
               <div className="glass rounded-3xl p-5 md:p-8 relative overflow-hidden">
                 <div className="absolute inset-0 bg-gradient-to-b from-neon-purple/[0.04] to-transparent pointer-events-none" />
 
-                {/* Live metric strip */}
-                <div className="grid grid-cols-3 md:grid-cols-6 gap-2 mb-6">
-                  <MetricChip
-                    label="Score"
-                    value={score.scorable ? score.score : "—"}
-                    color="#BD8CFF"
-                    accent
-                  />
-                  <MetricChip
-                    label="Stutters"
-                    value={score.stutters}
-                    color="#F87171"
-                  />
-                  <MetricChip
-                    label="Stammers"
-                    value={score.stammers}
-                    color="#BD8CFF"
-                  />
-                  <MetricChip
-                    label="Fillers"
-                    value={score.fillers}
-                    color="#FCD34D"
-                  />
-                  <MetricChip
-                    label="Pauses"
-                    value={scoreablePauses}
-                    color="#60A5FA"
-                  />
-                  <MetricChip
-                    label="WPM"
-                    value={score.wpm > 0 ? score.wpm : "—"}
-                    color="#34D399"
-                  />
-                </div>
-
                   {/* Center stage — sensor left, pace right, timer + waveform center */}
                   <div className="flex items-start justify-center gap-5 md:gap-8">
                     {/* Sensor meters — LEFT: RMS / ZCR / ΔEnergy drive detection */}
@@ -1026,7 +992,7 @@ export default function RecordingSession() {
                         {finishing
                           ? "Finishing…"
                           : isRecording
-                            ? "Tap to stop — BOLO is analyzing your speech"
+                            ? "Tap to stop when you're done"
                             : "Starting microphone…"}
                       </p>
                     </div>
@@ -1036,67 +1002,90 @@ export default function RecordingSession() {
                       <PaceMeter snapshot={paceSnapshot} variant="session" />
                     </div>
                   </div>
-              </div>
 
-              {/* ── Live transcription (color-coded) ─────── */}
-              <div className="glass rounded-2xl p-3 mt-4 relative overflow-hidden">
-                <div className="flex items-center justify-between px-1 pb-1.5">
-                  <span className="text-[10px] uppercase tracking-wider text-soft-gray/50 font-medium">
-                    Live Transcript
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {/* MARKER control — insert a marker at the current
-                        timestamp (also SPACE during recording). A marker is
-                        a placeholder to annotate later, NOT a disfluency. */}
-                    <span className="inline-flex items-center gap-1.5 text-[10px] text-cyan-300/80">
-                      <Flag className="w-3 h-3" />
-                      {markers.length} marker{markers.length === 1 ? "" : "s"}
-                    </span>
-                    <button
+                {/* ── Your words, live: one line in focus ───── */}
+                <div className="mt-6" data-rec-transcript="free">
+                  <LiveTranscriptLine
+                    transcripts={ws.transcripts}
+                    wordTags={rawWordTags}
+                    pauseEvents={analysis.pauseEvents}
+                    events={feedEvents}
+                    recovered={recovery.annotations}
+                    duplicateKeys={mergedDuplicateKeys}
+                    deepgramTokens={reconciler.tokens}
+                    pending={recovery.pending}
+                    markers={markers}
+                    label="Your words"
+                  />
+                  {/* A marker is a reminder to look at this moment later,
+                      not a disfluency (also SPACE). */}
+                  <div className="mt-2 flex items-center justify-end gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-11"
                       onClick={insertMarker}
                       disabled={!isRecording}
-                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-mono text-cyan-300 bg-cyan-300/10 border border-cyan-300/35 transition-all duration-200 hover:brightness-125 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                      title="Insert a marker at the current point (or press SPACE)"
+                      title="Mark this moment to look at later (or press Space)"
                     >
-                      <Flag className="w-3 h-3" />
-                      MARKER
-                      <kbd className="hidden sm:inline-flex items-center rounded bg-cyan-300/15 px-1 py-px text-[9px] text-cyan-200/90">
-                        SPACE
-                      </kbd>
-                    </button>
+                      <Flag className="w-3.5 h-3.5" aria-hidden />
+                      Mark this moment
+                      {markers.length > 0 && <span className="text-soft-gray">({markers.length})</span>}
+                      <kbd className="max-sm:hidden text-caption text-soft-gray">Space</kbd>
+                    </Button>
                   </div>
-                  {tickerItems.length > 0 && (
-                    <span className="text-[10px] text-soft-gray/40">
-                      colored = detected disfluency
-                    </span>
-                  )}
-                </div>
-                {/* ALWAYS SHOW ALL TEXT (free-speech rule): the live
-                    transcript renders every word with NO filters. No fusion
-                    visibility floor (minVisibleScore / minSingleSourceScore /
-                    2-run 0.80), no confidence-band/zHR/A suppression, no
-                    lexical-veto hiding — raw word tags, ALL acoustic feed
-                    events, ALL recovery annotations pass straight through.
-                    The Detection Feed below is unchanged. */}
-                <div data-rec-transcript="free">
-                <TranscriptionChunks
-                  transcripts={ws.transcripts}
-                  wordTags={rawWordTags}
-                  pauseEvents={analysis.pauseEvents}
-                  events={feedEvents}
-                  recovered={recovery.annotations}
-                  duplicateKeys={mergedDuplicateKeys}
-                  deepgramTokens={reconciler.tokens}
-                  pending={recovery.pending}
-                  markers={markers}
-                />
                 </div>
               </div>
 
+              {/* ── Numbers and every raw detection: on request ── */}
+              <details className="group mt-3 glass-subtle rounded-card">
+                <summary className="flex items-center justify-between cursor-pointer list-none px-4 py-3 min-h-12 text-sm text-soft-gray/80 hover:text-white rounded-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40">
+                  <span>Session details</span>
+                  <span className="text-caption text-soft-gray">
+                    <span className="group-open:hidden">Show</span>
+                    <span className="hidden group-open:inline">Hide</span>
+                  </span>
+                </summary>
+                <div className="px-4 pb-4">
+                {/* Live metric strip */}
+                <div className="grid grid-cols-3 md:grid-cols-6 gap-2 mb-3">
+                  <MetricChip
+                    label="Score"
+                    value={score.scorable ? score.score : "—"}
+                    color="#BD8CFF"
+                    accent
+                  />
+                  <MetricChip
+                    label="Stutters"
+                    value={score.stutters}
+                    color="#F87171"
+                  />
+                  <MetricChip
+                    label="Stammers"
+                    value={score.stammers}
+                    color="#BD8CFF"
+                  />
+                  <MetricChip
+                    label="Fillers"
+                    value={score.fillers}
+                    color="#FCD34D"
+                  />
+                  <MetricChip
+                    label="Pauses"
+                    value={scoreablePauses}
+                    color="#60A5FA"
+                  />
+                  <MetricChip
+                    label="WPM"
+                    value={score.wpm > 0 ? score.wpm : "—"}
+                    color="#34D399"
+                  />
+                </div>
+
               {/* ── Live detection feed ───────────────────── */}
-              <div className="glass-subtle rounded-xl px-3 py-2.5 mt-3">
-                <p className="text-[10px] uppercase tracking-wider text-soft-gray/50 font-medium mb-1.5">
-                  Detection Feed
+              <div className="pt-1">
+                <p className="text-caption text-soft-gray mb-1.5">
+                  Everything the detectors reported (raw, before review)
                 </p>
                 {tickerItems.length === 0 ? (
                   <p className="text-[11px] text-soft-gray/40">
@@ -1144,6 +1133,8 @@ export default function RecordingSession() {
                   </div>
                 )}
               </div>
+                </div>
+              </details>
             </div>
           </motion.div>
         )}

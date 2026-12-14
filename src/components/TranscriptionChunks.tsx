@@ -1,4 +1,4 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useLayoutEffect, useState, useId } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { TranscriptChunk } from "../hooks/useSpeechmaticsWS";
 import type { DisfluencyTag } from "../hooks/useSessionAnalysis";
@@ -826,3 +826,215 @@ function buildLines(
   return lines;
 }
 
+
+
+// ─── Compact live line (Phase 5) ───────────────────────────────────────
+
+/**
+ * The live transcript as ONE line in focus that advances as you speak.
+ * Same items as the chunk view (buildLines: words, blocks, pauses,
+ * hesitations and markers at their real time positions), drawn compactly:
+ *
+ *   • words fade in; a word keeps its key (its start time) while its
+ *     partial text settles, so stable words never jump;
+ *   • blocks and hesitations sit INSIDE the line where they happened: a
+ *     thin bar plus words ("block 0.7 s"), never colour alone; an event
+ *     the detector isn't sure of says "possible" and is drawn dashed;
+ *   • the line slides left as it grows (motion follows the user's
+ *     reduced-motion setting through <MotionConfig>);
+ *   • everything said so far is under "Show everything so far".
+ */
+export function LiveTranscriptLine(
+  props: TranscriptionChunksProps & { emptyText?: string; label?: string }
+) {
+  const {
+    transcripts,
+    wordTags,
+    pauseEvents = [],
+    events = [],
+    recovered = [],
+    duplicateKeys,
+    pending = [],
+    deepgramTokens = [],
+    markers = [],
+    emptyText = "Start speaking. Your words appear here.",
+    label = "Live transcript",
+  } = props;
+  const items = buildLines(
+    transcripts,
+    wordTags,
+    pauseEvents,
+    events,
+    recovered,
+    duplicateKeys,
+    pending,
+    deepgramTokens,
+    markers,
+    10_000
+  ).flatMap((l) => l.items);
+  const [open, setOpen] = useState(false);
+  const historyId = useId();
+  const viewRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
+  // Only the most recent items are laid out in the line.
+  const focus = items.slice(-28);
+
+  useLayoutEffect(() => {
+    const v = viewRef.current;
+    const r = rowRef.current;
+    if (!v || !r) return;
+    setShift(Math.max(0, r.scrollWidth - v.clientWidth));
+  });
+
+  const wordCount = items.filter((i) => i.kind === "word").length;
+
+  return (
+    <div className="w-full">
+      <div className="flex items-center justify-between gap-3 pb-2">
+        <span className="text-caption text-soft-gray">{label}</span>
+        {wordCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            aria-controls={historyId}
+            className="text-caption text-soft-gray hover:text-white rounded-control px-2 py-1 min-h-11 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
+          >
+            {open ? "Hide everything so far" : `Show everything so far (${wordCount} words)`}
+          </button>
+        )}
+      </div>
+
+      {/* The line in focus */}
+      <div className="rounded-tile bg-white/5 px-4 py-3" role="log" aria-live="polite" aria-label={label}>
+        <div ref={viewRef} className="relative overflow-hidden">
+        {focus.length === 0 ? (
+          <p className="text-base text-soft-gray leading-8">
+            {pending.length > 0 ? "Listening…" : emptyText}
+          </p>
+        ) : (
+          <motion.div
+            ref={rowRef}
+            className="flex flex-nowrap items-center gap-x-1.5 whitespace-nowrap w-max text-lg sm:text-xl leading-8"
+            animate={{ x: -shift }}
+            transition={{ type: "spring", stiffness: 220, damping: 32 }}
+          >
+            {focus.map((item) => (
+              <motion.span
+                key={lineItemKey(item)}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className={`inline-flex items-center ${isPunctuation(item) ? "-ml-1.5" : ""}`}
+              >
+                <LineItemView item={item} />
+              </motion.span>
+            ))}
+            {pending.length > 0 && (
+              <PulseDots title={`Checking ${pending.length === 1 ? "a moment" : `${pending.length} moments`}…`} />
+            )}
+          </motion.div>
+        )}
+        </div>
+      </div>
+
+      {/* Everything so far: quiet, readable, wraps */}
+      {open && (
+        <div
+          id={historyId}
+          className="mt-2 max-h-56 overflow-y-auto rounded-tile bg-white/5 px-4 py-3 text-sm leading-7 flex flex-wrap gap-x-1 gap-y-1"
+        >
+          {items.map((item) => (
+            <span key={`h-${lineItemKey(item)}`} className={`inline-flex items-center ${isPunctuation(item) ? "-ml-1" : ""}`}>
+              <LineItemView item={item} />
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "." "," "?" on their own: they sit against the word before. */
+function isPunctuation(item: LineItem): boolean {
+  return item.kind === "word" && /^[.,!?…;:]+$/.test(item.word.text.trim());
+}
+
+function lineItemKey(item: LineItem): string {
+  switch (item.kind) {
+    case "word":
+      return item.word.deepgram ? `dg-${item.word.deepgram.id}` : `w-${Math.round(item.word.startTime * 1000)}`;
+    case "pause":
+      return `p-${Math.round(item.event.startTime * 1000)}`;
+    case "recovered":
+      return `r-${item.rec.id}`;
+    case "pending":
+      return `q-${item.evt.id}`;
+    case "event":
+      return `e-${item.evt.id}`;
+    case "marker":
+      return `m-${item.marker.id}`;
+  }
+}
+
+function LineItemView({ item }: { item: LineItem }) {
+  switch (item.kind) {
+    case "word":
+      return <WordSpan word={item.word} />;
+    case "recovered":
+      return <StutterSpan annotation={item.rec} />;
+    case "marker":
+      return <MarkerChip marker={item.marker} />;
+    case "pending":
+      return <PulseDots title={`Checking ${item.evt.type}…`} />;
+    case "event":
+      return (
+        <InlineMoment
+          color={item.evt.color}
+          kind={item.evt.label.toLowerCase()}
+          seconds={item.evt.durationMs / 1000}
+          possible={item.evt.confirmed === false}
+          checking={item.evt.resolving === true}
+        />
+      );
+    case "pause":
+      if (!item.event.shouldColor) return null;
+      return (
+        <InlineMoment
+          color={item.event.colorToken}
+          kind={item.event.type === "hesitation_sequence" ? "hesitation" : "pause"}
+          seconds={item.event.durationMs / 1000}
+        />
+      );
+  }
+}
+
+/** A block / hesitation / pause INSIDE the line: a thin bar where it
+ *  happened, then what it was and how long. Shape and words, not only
+ *  colour; "possible" when the detector isn't sure. */
+function InlineMoment({
+  color,
+  kind,
+  seconds,
+  possible = false,
+  checking = false,
+}: {
+  color: string;
+  kind: string;
+  seconds: number;
+  possible?: boolean;
+  checking?: boolean;
+}) {
+  const text = `${possible ? "possible " : ""}${kind} ${seconds.toFixed(1)} s${checking ? ", checking" : ""}`;
+  return (
+    <span className="inline-flex items-center gap-1 px-1 select-none" style={{ color }} title={text}>
+      <span
+        aria-hidden="true"
+        className={`inline-block h-5 border-l-2 ${possible ? "border-dashed" : ""} ${checking ? "animate-pulse" : ""}`}
+        style={{ borderColor: color }}
+      />
+      <span className="text-caption leading-none">{text}</span>
+    </span>
+  );
+}

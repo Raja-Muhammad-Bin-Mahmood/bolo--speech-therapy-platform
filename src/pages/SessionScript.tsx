@@ -31,14 +31,14 @@ import {
   ArrowLeft,
   BookOpen,
   Sparkles,
-  StopCircle,
-  Gauge,
   Flag,
-  TimerReset,
 } from "lucide-react";
 import LiquidBackground from "../components/LiquidBackground";
 import Navbar from "../components/Navbar";
 import RecordButton from "../components/RecordButton";
+import { Button } from "../components/ui/Button";
+import { LiveTranscriptLine } from "../components/TranscriptionChunks";
+import { toFeedEvents } from "../lib/feedEvents";
 import SessionTimer from "../components/SessionTimer";
 import ScriptPager from "../components/ScriptPager";
 import ReplayBar from "../components/debug/ReplayBar";
@@ -189,6 +189,9 @@ export default function SessionScript() {
       return passage.text.split(/\s+/)[idx] ?? null;
     }, [passage.text]),
   });
+
+  // The detector events in feed form, placed inside the live line.
+  const feedEvents = useMemo(() => toFeedEvents(allAcoustic), [allAcoustic]);
 
   // Same evidence-fusion layer (side effects + dev panel parity).
   useLiveEvidenceFusion(ws.transcripts, allAcoustic, analysis.pauseEvents);
@@ -532,7 +535,7 @@ export default function SessionScript() {
         <Navbar />
         <ReplayBar onStart={startReplay} onStop={handleStop} />
 
-        <main className="pt-24 pb-16 px-4 max-w-4xl mx-auto">
+        <main className="pt-24 pb-16 px-4 max-w-3xl mx-auto">
           {/* Back */}
           <button
             onClick={() => navigate("/dashboard")}
@@ -542,43 +545,34 @@ export default function SessionScript() {
             Back to Dashboard
           </button>
 
-          {/* Mode indicator */}
-          <div className="flex items-center justify-between mb-6">
-            <div className="glass rounded-full inline-flex items-center gap-2 px-3 py-1 text-xs text-electric-violet/80">
-              <BookOpen className="w-3 h-3" />
-              Script Mode — Live Reading
+          {/* Passage header: what you're reading, and (before you start) a way to change it */}
+          <header className="mb-5 flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-caption text-soft-gray inline-flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5" aria-hidden />
+                Script Mode
+              </p>
+              <h1 className="font-heading text-xl sm:text-2xl font-semibold text-white mt-1">{passage.title}</h1>
+              {passage.description && <p className="text-sm text-soft-gray mt-1">{passage.description}</p>}
+              {passage.targets.length > 0 && (
+                <ul className="flex flex-wrap gap-1.5 mt-2" aria-label="Target sounds">
+                  {passage.targets.map((t, i) => (
+                    <li
+                      key={`${t.grapheme}-${i}`}
+                      className="text-caption px-2 py-0.5 rounded-control bg-neon-purple/10 text-neon-purple/70"
+                    >
+                      {t.grapheme} ({t.ipa})
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
             {!isRecording && phase === "ready" && (
-              <button
-                onClick={() => setShowLibrary(true)}
-                className="text-[10px] px-3 py-1.5 glass rounded-full text-soft-gray hover:text-white transition-colors cursor-pointer"
-              >
-                Change Passage
-              </button>
+              <Button variant="glass" size="sm" onClick={() => setShowLibrary(true)} className="shrink-0">
+                Change passage
+              </Button>
             )}
-          </div>
-
-          {/* Passage header */}
-          <div className="glass rounded-2xl p-4 mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="font-heading text-base font-semibold text-white">
-                {passage.title}
-              </h2>
-              <p className="text-xs text-soft-gray/60 mt-0.5">
-                {passage.description}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-1.5 justify-end">
-              {passage.targets.map((t, i) => (
-                <span
-                  key={`${t.grapheme}-${i}`}
-                  className="text-[10px] px-2 py-0.5 rounded-full bg-neon-purple/10 text-neon-purple/70"
-                >
-                  {t.grapheme} ({t.ipa})
-                </span>
-              ))}
-            </div>
-          </div>
+          </header>
 
           {/* Passage Library */}
           <AnimatePresence>
@@ -637,11 +631,9 @@ export default function SessionScript() {
             )}
           </AnimatePresence>
 
-          {/* Main content area */}
-          <div className="grid md:grid-cols-2 gap-4">
-            {/* Left panel: pager + metrics */}
-            <div className="flex flex-col gap-4">
-              <div data-rec-transcript="script">
+          {/* The script is the page: reading content on a quiet surface */}
+          <div className="flex flex-col gap-4 min-w-0">
+            <div data-rec-transcript="script">
               <ScriptPager
                 text={passage.text}
                 isActive={isRecording}
@@ -650,176 +642,106 @@ export default function SessionScript() {
                 targets={allTargets}
                 resetKey={passage.id}
               />
-              </div>
-
-              {/* Live metrics strip (same numbers as Free Speech analysis) */}
-              <AnimatePresence>
-                {isRecording && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    className="glass rounded-2xl px-4 py-3 flex items-center justify-between gap-2 overflow-x-auto"
-                  >
-                    <div className="flex items-center gap-4 text-[10px] whitespace-nowrap">
-                      <span className="flex items-center gap-1.5">
-                        <Gauge className="w-3 h-3 text-neon-purple" />
-                        <span className="text-soft-gray/50">Accuracy</span>
-                        <span className="text-white font-mono font-medium">
-                          {matcher.metrics.accuracyPct}%
-                        </span>
-                      </span>
-                      <span className="w-px h-3 bg-white/10" />
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70" />
-                        <span className="text-soft-gray/50">Fillers</span>
-                        <span className="text-white font-mono font-medium">
-                          {fillerCount}
-                        </span>
-                      </span>
-                      <span className="w-px h-3 bg-white/10" />
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#F87171]" />
-                        <span className="text-soft-gray/50">Stutters</span>
-                        <span className="text-white font-mono font-medium">
-                          {analysis.score.stutters}
-                        </span>
-                      </span>
-                      <span className="w-px h-3 bg-white/10" />
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#BD8CFF]" />
-                        <span className="text-soft-gray/50">Stammers</span>
-                        <span className="text-white font-mono font-medium">
-                          {analysis.score.stammers}
-                        </span>
-                      </span>
-                      <span className="w-px h-3 bg-white/10" />
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-white/30" />
-                        <span className="text-soft-gray/50">Pauses</span>
-                        <span className="text-white font-mono font-medium">
-                          {scoreablePauses}
-                        </span>
-                      </span>
-                      <span className="w-px h-3 bg-white/10" />
-                      <span className="flex items-center gap-1.5">
-                        <TimerReset className="w-3 h-3 text-electric-violet" />
-                        <span className="text-soft-gray/50">Pace</span>
-                        <span className="text-white font-mono font-medium">
-                          <PaceMeter snapshot={paceSnapshot} variant="compact" />
-                        </span>
-                      </span>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              {/* Filler indicator — small, unobtrusive "+1 FILLER" pops */}
-              <div className="flex items-center gap-1.5 min-h-[22px]">
-                <AnimatePresence>
-                  {fillerPops.map((f) => (
-                    <motion.span
-                      key={f.id}
-                      initial={{ opacity: 0, y: 8, scale: 0.85 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -10 }}
-                      transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-mono font-semibold text-amber-300 bg-amber-300/10 border border-amber-300/30"
-                      role="status"
-                    >
-                      +1 FILLER
-                    </motion.span>
-                  ))}
-                </AnimatePresence>
-              </div>
             </div>
 
-            {/* Right panel: controls */}
-            <div
-              className="glass rounded-2xl p-6 flex flex-col items-center gap-4 relative overflow-hidden"
-              style={{ height: "420px" }}
-            >
+            {/* Controls: one bar under the script */}
+            <div className="glass rounded-card px-4 py-4 sm:px-6 flex flex-wrap sm:flex-nowrap items-center gap-x-6 gap-y-3">
               {phase !== "processing" ? (
                 <>
-                  <p className="text-sm text-soft-gray/60 text-center relative z-10">
-                    {isRecording
-                      ? "Follow the script — BOLO is tracking every word live"
-                      : "Read the passage aloud — the script pages advance with you"}
-                  </p>
-                  {isRecording && (
-                    <p className="text-micro text-soft-gray/50 text-center relative z-10" aria-live="polite">
-                      {transcriptionStatusText([ws.health, dg.health], { finishing, micReady: audio.isActive })}
+                  <div className="order-1">
+                    <SessionTimer duration={passage.duration} isRunning={isRecording} onComplete={handleTimerComplete} />
+                  </div>
+                  <div className="order-3 sm:order-2 basis-full sm:basis-auto flex-1 min-w-0">
+                    <p className="text-sm text-white/80">
+                      {isRecording
+                        ? "Read at your own pace. The script follows you."
+                        : "Read the passage aloud. The pages turn as you read."}
                     </p>
-                  )}
-
-                  {ws.status === "error" && (
-                    <div className="w-full glass-subtle rounded-xl px-3 py-2 text-center relative z-10">
-                      <p className="text-[10px] text-destructive/80">
+                    <p className="text-caption text-soft-gray mt-1" aria-live="polite">
+                      {isRecording
+                        ? transcriptionStatusText([ws.health, dg.health], { finishing, micReady: audio.isActive })
+                        : `About ${passage.duration} s · the same live detection as Free Practice`}
+                    </p>
+                    {ws.status === "error" && (
+                      <p className="text-caption text-destructive/80 mt-1" role="alert">
                         {ws.error || "Transcription unavailable"}
                       </p>
-                    </div>
-                  )}
-
-                  <SessionTimer
-                    duration={passage.duration}
-                    isRunning={isRecording}
-                    onComplete={handleTimerComplete}
-                  />
-                  <RecordButton
-                    size="lg"
-                    recording={isRecording}
-                    onStart={handleStart}
-                    onStop={handleStop}
-                  />
-
+                    )}
+                  </div>
                   {isRecording && (
-                    <div className="flex flex-col items-center gap-2 relative z-10">
-                      {/* MARKER control — same as Free Speech */}
-                      <button
-                        onClick={insertMarker}
-                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-mono text-cyan-300 bg-cyan-300/10 border border-cyan-300/35 transition-all duration-200 hover:brightness-125 active:scale-[0.97] cursor-pointer"
-                        title="Insert a marker at the current point (or press SPACE)"
-                      >
-                        <Flag className="w-3 h-3" />
-                        MARKER
-                        <span className="hidden sm:inline-flex items-center rounded bg-cyan-300/15 px-1 py-px text-[9px] text-cyan-200/90">
-                          {markers.length}
-                        </span>
-                      </button>
-                      <button
-                        onClick={handleStop}
-                        className="flex items-center gap-1.5 text-xs text-red-400/60 hover:text-red-400 transition-colors cursor-pointer"
-                      >
-                        <StopCircle className="w-3.5 h-3.5" />
-                        Stop early
-                      </button>
-                    </div>
+                    <Button variant="ghost" size="sm" onClick={insertMarker} title="Mark this moment to look at later (or press Space)" className="order-4 sm:order-3 min-h-11">
+                      <Flag className="w-3.5 h-3.5" aria-hidden />
+                      Mark this moment
+                      {markers.length > 0 && <span className="text-soft-gray">({markers.length})</span>}
+                    </Button>
                   )}
-
-                  {!isRecording && phase === "ready" && (
-                    <p className="text-[10px] text-soft-gray/40 text-center relative z-10">
-                      {passage.duration}s session • same live detection as Free Practice
-                    </p>
-                  )}
+                  <div className="order-2 sm:order-4 ml-auto">
+                    <RecordButton size="lg" recording={isRecording} onStart={handleStart} onStop={handleStop} />
+                  </div>
                 </>
               ) : (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="w-full text-center space-y-3 pt-10"
-                >
-                  <div className="w-14 h-14 rounded-full bg-gradient-to-br from-electric-violet to-neon-purple flex items-center justify-center mx-auto animate-pulse">
-                    <Sparkles className="w-6 h-6 text-white" />
-                  </div>
-                  <p className="font-heading text-lg font-semibold text-white">
-                    Building your analysis…
-                  </p>
-                  <p className="text-xs text-soft-gray/60">
-                    Same fluency report as Free Practice
-                  </p>
-                </motion.div>
+                <div className="w-full flex items-center justify-center gap-3 py-2" role="status">
+                  <Sparkles className="w-5 h-5 text-neon-purple animate-pulse" aria-hidden />
+                  <p className="text-sm text-white/80">Building your analysis…</p>
+                </div>
               )}
             </div>
+
+            {/* What Bolo hears, as you read: one line, markers inside it */}
+            {isRecording && (
+              <div className="glass-subtle rounded-card px-4 py-4">
+                <LiveTranscriptLine
+                  transcripts={ws.transcripts}
+                  wordTags={analysis.wordTags}
+                  pauseEvents={analysis.pauseEvents}
+                  events={feedEvents}
+                  recovered={recovery.annotations}
+                  duplicateKeys={mergedDuplicateKeys}
+                  deepgramTokens={reconciler.tokens}
+                  pending={recovery.pending}
+                  markers={markers}
+                  label="What Bolo hears"
+                  emptyText="Start reading. The words Bolo hears appear here."
+                />
+                <div className="flex items-center gap-1.5 min-h-6 mt-1" aria-live="polite">
+                  <AnimatePresence>
+                    {fillerPops.map((f) => (
+                      <motion.span
+                        key={f.id}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+                        className="text-caption text-amber-300"
+                      >
+                        filler heard
+                      </motion.span>
+                    ))}
+                  </AnimatePresence>
+                </div>
+              </div>
+            )}
+
+            {/* The numbers: on request */}
+            {isRecording && (
+              <details className="group glass-subtle rounded-card">
+                <summary className="flex items-center justify-between cursor-pointer list-none px-4 py-3 min-h-12 text-sm text-soft-gray/80 hover:text-white rounded-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40">
+                  <span>Session details</span>
+                  <span className="text-caption text-soft-gray">
+                    <span className="group-open:hidden">Show</span>
+                    <span className="hidden group-open:inline">Hide</span>
+                  </span>
+                </summary>
+                <dl className="px-4 pb-4 grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-2 text-sm">
+                  <div className="flex justify-between gap-2"><dt className="text-soft-gray">Words read</dt><dd className="text-white">{matcher.metrics.accuracyPct}%</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-soft-gray">Fillers</dt><dd className="text-white">{fillerCount}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-soft-gray">Stutters</dt><dd className="text-white">{analysis.score.stutters}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-soft-gray">Stammers</dt><dd className="text-white">{analysis.score.stammers}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-soft-gray">Pauses</dt><dd className="text-white">{scoreablePauses}</dd></div>
+                  <div className="flex justify-between gap-2 items-center"><dt className="text-soft-gray">Pace</dt><dd className="text-white"><PaceMeter snapshot={paceSnapshot} variant="compact" /></dd></div>
+                </dl>
+              </details>
+            )}
           </div>
         </main>
       </div>

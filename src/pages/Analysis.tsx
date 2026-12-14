@@ -1452,7 +1452,7 @@ export default function Analysis() {
             </div>
 
             {scriptFinal && (
-              <p className="text-xs text-soft-gray/70 mt-3" data-testid="script-deviations">
+              <p className="text-xs text-soft-gray mt-3" data-testid="script-deviations">
                 Reading: {scriptFinal.alignment.deviations.skipped} skipped · {scriptFinal.alignment.deviations.substituted} read differently ·{" "}
                 {scriptFinal.alignment.deviations.inserted} extra words. Stammers on script words:{" "}
                 {scriptFinal.onWord.filter((x) => x.length).length}. Laid onto the script from{" "}
@@ -1460,11 +1460,8 @@ export default function Analysis() {
               </p>
             )}
 
-            <p className="text-[10px] text-soft-gray/40 mt-3">
-              The script is shown exactly as written — the purple words are
-              the specific script tokens the live detection flagged. You can
-              still review the full transcript and use the annotation
-              workflow below.
+            <p className="text-caption text-soft-gray mt-2">
+              The script is shown exactly as written. A purple word has a stammer Bolo noticed on it: confirm or dismiss each one under What Bolo noticed.
             </p>
           </motion.div>
         )}
