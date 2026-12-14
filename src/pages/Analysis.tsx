@@ -51,7 +51,7 @@ import {
 import EventReviewList from "../components/EventReviewList";
 import MomentTranscript from "../components/MomentTranscript";
 import { Button } from "../components/ui/Button";
-import { momentCategory, momentsFromSession, reviewWords as reviewWordsOf, type SessionMoment } from "../lib/sessionMoments";
+import { momentCategory, momentsFromPayload, reviewWords as reviewWordsOf, type SessionMoment } from "../lib/sessionMoments";
 import {
   VERBATIM_NOTICE,
   verbatimConsent,
@@ -459,16 +459,7 @@ export default function Analysis() {
   // ── ONE MARKER PER MOMENT: the review's moments ───────────────────────
   const reviewMoments: SessionMoment[] = useMemo(() => {
     const tokens = Array.isArray(data?.transcriptTokens) ? data.transcriptTokens : [];
-    const hidden = Array.isArray(data?.transcriptHiddenKeys) ? (data.transcriptHiddenKeys as string[]) : [];
-    const tags = Array.isArray(data?.wordTags) ? (data.wordTags as [string, string][]) : [];
-    const acoustic = Array.isArray(data?.acousticEvents) ? data.acousticEvents : [];
-    const sensor = Array.isArray(data?.sensorEvents) ? data.sensorEvents : [];
-    return momentsFromSession({
-      tokens,
-      hiddenKeys: hidden,
-      wordTags: tags,
-      dspEvents: mergeAcousticEvents(acoustic, sensor),
-      pauseEvents: Array.isArray(data?.pauseEvents) ? data.pauseEvents : [],
+    return momentsFromPayload(data, {
       verbatimPassWords: passResult?.words,
       // the user's own annotations are moments too (on the word they chose)
       extraSources: officialEvents

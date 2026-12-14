@@ -14,7 +14,7 @@ import { mergeAcousticEvents } from "../mergeAcousticEvents";
 import type { AcousticEvent } from "../../hooks/useAcousticAnalysis";
 import { confirmedEvents, reviewPayload, type LabelEvent, type LabelType, type LabelWord, type Labels, type ProvWord, type RecLine, type RecTiming } from "./recordingModel";
 import type { TestScript } from "./testScripts";
-import type { SessionMoment } from "../sessionMoments";
+import { momentsFromPayload, type SessionMoment } from "../sessionMoments";
 
 export type Category = LabelType | "fragment" | "other";
 
@@ -63,6 +63,8 @@ export interface AppMoment {
   word?: string;
   /** Stable moment id (Phase 2 payloads). */
   id?: string;
+  /** how the review draws it (solid "likely" / dashed "possible") */
+  certainty?: "likely" | "possible";
 }
 
 /**
@@ -82,6 +84,33 @@ export function liveMomentIds(lines: RecLine[]): Set<string> | null {
   return state;
 }
 
+function toAppMoments(moments: readonly SessionMoment[], off: number): AppMoment[] {
+  const out: AppMoment[] = [];
+  for (const m of moments) {
+    const raw = [...new Set(m.sources.map((s) => `${s.lane}:${s.type}`))].join("+");
+    if (m.anchor === "word")
+      out.push({ source: "token", raw, category: m.category as Category, start: (m.wordStart ?? m.start) + off, end: (m.wordEnd ?? m.end) + off, word: m.word, id: m.id, certainty: m.certainty });
+    else
+      out.push({ source: m.category === "pause" ? "pause" : "dsp", raw, category: m.category as Category, start: m.start + off, end: m.end + off, id: m.id, certainty: m.certainty });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * The full after-Stop review: the saved live payload plus the verbatim
+ * pass's words (`passWords`, AUDIO time, as saved by the bake-off in
+ * recordings/<id>/verbatim/<provider>.words.json), merged exactly as the
+ * review screen merges them (sessionMoments.momentsFromPayload).
+ */
+export function afterStopMoments(lines: RecLine[], timing: RecTiming, passWords: readonly { text: string; start: number; end: number }[]): AppMoment[] {
+  const p0 = reviewPayload(lines);
+  const p = p0?.speech ?? p0;
+  if (!p) return [];
+  const off = timing.sessionToAudio ?? 0;
+  const words = passWords.map((w) => ({ text: w.text, start: w.start - off, end: w.end - off }));
+  return toAppMoments(momentsFromPayload(p, { verbatimPassWords: words }), off);
+}
+
 export function appMoments(lines: RecLine[], timing: RecTiming): AppMoment[] {
   const p0 = reviewPayload(lines);
   const p = p0?.speech ?? p0;
@@ -90,16 +119,7 @@ export function appMoments(lines: RecLine[], timing: RecTiming): AppMoment[] {
   const out: AppMoment[] = [];
   // Since Phase 2 the review carries one merged moment per event
   // (lib/sessionMoments): count those. Older runs: every lane's marker.
-  if (Array.isArray(p.moments)) {
-    for (const m of p.moments as SessionMoment[]) {
-      const raw = [...new Set(m.sources.map((s) => `${s.lane}:${s.type}`))].join("+");
-      if (m.anchor === "word")
-        out.push({ source: "token", raw, category: m.category as Category, start: (m.wordStart ?? m.start) + off, end: (m.wordEnd ?? m.end) + off, word: m.word, id: m.id });
-      else
-        out.push({ source: m.category === "pause" ? "pause" : "dsp", raw, category: m.category as Category, start: m.start + off, end: m.end + off, id: m.id });
-    }
-    return out.sort((a, b) => a.start - b.start);
-  }
+  if (Array.isArray(p.moments)) return toAppMoments(p.moments as SessionMoment[], off);
   const merged = mergeAcousticEvents((p.acousticEvents ?? []) as AcousticEvent[], (p.sensorEvents ?? []) as AcousticEvent[]);
   for (const e of merged) {
     out.push({ source: "dsp", raw: e.type, category: categoryOf(e.type), start: e.startTime + off, end: e.endTime + off });

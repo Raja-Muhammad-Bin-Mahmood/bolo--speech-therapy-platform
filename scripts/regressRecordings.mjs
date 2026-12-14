@@ -14,6 +14,11 @@
  * answer key, autolabels.json (`npm run score:verbatim -- --write`), or
  * labels.json where there is none.
  *
+ * What is scored is the full after-Stop review: the live lanes plus the
+ * verbatim pass, with the saved ElevenLabs bake-off words standing in for the
+ * verbatim-transcript edge function (check:rec --verbatim elevenlabs). Pass
+ * --live-only to score the live lanes alone (the baseline records which).
+ *
  * The baseline lives in recordings/regression.json, next to the recordings
  * (gitignored: the user's voice, transcripts and labels never leave this
  * laptop). A run FAILS when any recording gets worse than its baseline:
@@ -38,6 +43,7 @@ const RUN = "regression";
 const BASE = "recordings/regression.json";
 /** Replays of the same recording differ by up to one DSP event. */
 const FA_TOLERANCE = 1;
+const SCORED = args.includes("--live-only") ? "live" : "after-stop:elevenlabs";
 
 const DEFAULT_IDS = {
   "2026-12-13T08-47-29-free": "T1",
@@ -64,7 +70,7 @@ for (const id of ids) {
       sh("node", ["scripts/replayRecording.mjs", id, "--run", RUN]);
       process.stdout.write("done\n");
     }
-    const out = sh("npm", ["run", "-s", "check:rec", "--", id, "--run", RUN]);
+    const out = sh("npm", ["run", "-s", "check:rec", "--", id, "--run", RUN, ...(SCORED === "live" ? [] : ["--verbatim", "elevenlabs"])]);
     const line = out.split("\n").find((l) => l.startsWith("JSON "));
     if (!line) throw new Error(`no labelled result for ${id} (does it have autolabels.json or labels.json?)`);
     const r = JSON.parse(line.slice(5));
@@ -86,17 +92,22 @@ for (const id of ids) {
 }
 
 if (update) {
-  const next = { updated: new Date().toISOString(), recordings: {} };
+  const next = { updated: new Date().toISOString(), scored: SCORED, recordings: {} };
   for (const [id, r] of Object.entries(results))
     next.recordings[id] = { test: r.test, found: r.found, right: r.right, falseAlarms: r.falseAlarms, falseAlarmRange: r.falseAlarmRange, expected: r.expected, replays: repeat };
   writeFileSync(BASE, JSON.stringify(next, null, 2) + "\n");
   console.log(`baseline stored in ${BASE}`);
 }
 
+if (!update && (baseline.scored ?? "live") !== SCORED) {
+  console.error(`baseline scored "${baseline.scored ?? "live"}" but this run scores "${SCORED}": re-set it with --update`);
+  process.exit(1);
+}
 let failed = 0;
 console.log("");
-console.log("| Test | Found (right) | False alarms, worst (allowed) | Start lost (s) | Moment ids kept | Regression | Labels |");
-console.log("|---|---|---|---|---|---|---|");
+console.log(`scored: ${SCORED === "live" ? "live lanes only" : "after Stop (live + ElevenLabs verbatim pass)"}`);
+console.log("| Test | Found (right) | False alarms, worst (allowed) | of which possible | Start lost (s) | Moment ids kept | Regression | Labels |");
+console.log("|---|---|---|---|---|---|---|---|");
 for (const [id, r] of Object.entries(results)) {
   const b = (update ? null : baseline.recordings[id]) ?? { found: r.found, right: r.right, falseAlarms: r.falseAlarms };
   const allowed = b.falseAlarms + FA_TOLERANCE;
@@ -110,7 +121,7 @@ for (const [id, r] of Object.entries(results)) {
   if (problems.length) failed++;
   const labelsPass = r.found === r.expected && r.right === r.expected && r.falseAlarms === 0;
   console.log(
-    `| ${r.test} | ${r.found}/${r.expected} (${r.right}) | ${r.falseAlarms}${r.falseAlarmRange[0] !== r.falseAlarmRange[1] ? ` (range ${r.falseAlarmRange[0]}–${r.falseAlarmRange[1]})` : ""} (≤ ${allowed}) | ${(r.startLostSec ?? 0).toFixed(2)} | ${r.idsLive == null ? "—" : `${r.idsKept}/${r.idsLive}`} | ${problems.length ? `FAIL: ${problems.join("; ")}` : "ok"} | ${labelsPass ? "PASS" : "not yet"} |`
+    `| ${r.test} | ${r.found}/${r.expected} (${r.right}) | ${r.falseAlarms}${r.falseAlarmRange[0] !== r.falseAlarmRange[1] ? ` (range ${r.falseAlarmRange[0]}–${r.falseAlarmRange[1]})` : ""} (≤ ${allowed}) | ${r.falseAlarmsPossible ?? "—"} | ${(r.startLostSec ?? 0).toFixed(2)} | ${r.idsLive == null ? "—" : `${r.idsKept}/${r.idsLive}`} | ${problems.length ? `FAIL: ${problems.join("; ")}` : "ok"} | ${labelsPass ? "PASS" : "not yet"} |`
   );
 }
 console.log("");

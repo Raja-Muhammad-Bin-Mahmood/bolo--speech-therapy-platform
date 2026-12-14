@@ -24,6 +24,8 @@
  * Detected moments stay suggestions until the user confirms them.
  */
 import { verbatimEvents, type VWord } from "./verbatimEvents";
+import { mergeAcousticEvents } from "./mergeAcousticEvents";
+import type { AcousticEvent } from "../hooks/useAcousticAnalysis";
 
 export type MomentCategory =
   | "interjection"
@@ -402,4 +404,24 @@ function verbatimPassSources(words: readonly VWord[]): MomentSource[] {
       ? { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end, wordStartMs: Math.round(e.target.start * 1000) }
       : { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end }
   );
+}
+
+/**
+ * The review's moments from a saved analysis payload: the one recipe shared
+ * by the review screen (pages/Analysis) and the recording checks
+ * (lib/debug/evaluate), so the checks score what the screen shows.
+ * `verbatimPassWords` are on the session clock.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function momentsFromPayload(data: any, opts: { verbatimPassWords?: readonly VWord[]; extraSources?: readonly MomentSource[] } = {}): SessionMoment[] {
+  const arr = <T>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : []);
+  return momentsFromSession({
+    tokens: arr<TokenLike>(data?.transcriptTokens),
+    hiddenKeys: arr<string>(data?.transcriptHiddenKeys),
+    wordTags: arr<[string, string]>(data?.wordTags),
+    dspEvents: mergeAcousticEvents(arr<AcousticEvent>(data?.acousticEvents), arr<AcousticEvent>(data?.sensorEvents)),
+    pauseEvents: arr<PauseLike>(data?.pauseEvents),
+    verbatimPassWords: opts.verbatimPassWords,
+    extraSources: opts.extraSources,
+  });
 }

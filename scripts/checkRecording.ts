@@ -1,7 +1,7 @@
 /**
  * BOLO — check a debug recording (and its replays) against ground truth.
  *
- *   npm run check:rec -- [<id>|latest] [--script T1..T10] [--run <replayRun>]
+ *   npm run check:rec -- [<id>|latest] [--script T1..T10] [--run <replayRun>] [--verbatim elevenlabs]
  *
  * Prints the timing facts (what each provider heard, clock offsets), then:
  *   --script  records which test script was read (test.json). The answer
@@ -13,12 +13,14 @@
  *             unsure spots count neither way). Falls back to labels.json
  *             when a recording has no autolabels.json.
  * --run evaluates the app output of a replay run instead of the live one.
+ * --verbatim scores the full after-Stop review: live lanes + the verbatim
+ * pass (the saved bake-off words stand in for the edge function).
  * Offline: reads files only.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appTokens, eventOrigin, labelsFromAuto, parseLines, providerWords, recTiming, type AutoLabels, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
-import { appMoments, countBy, evaluateLabels, liveMomentIds, normWord } from "../src/lib/debug/evaluate";
+import { afterStopMoments, appMoments, countBy, evaluateLabels, liveMomentIds, normWord } from "../src/lib/debug/evaluate";
 import { testScript } from "../src/lib/debug/testScripts";
 
 const root = process.cwd();
@@ -44,10 +46,16 @@ const run = flag("--run");
 const appLines = run ? parseLines(readFileSync(join(dir, "replays", run, "events.jsonl"), "utf8")) : lines;
 const appMeta = run ? (JSON.parse(readFileSync(join(dir, "replays", run, "meta.json"), "utf8")) as RecMeta) : meta;
 const appTiming = run ? recTiming(appMeta, appLines) : timing;
-const moments = appMoments(appLines, appTiming);
+const liveMoments = appMoments(appLines, appTiming);
+// --verbatim <elevenlabs|assemblyai>: score the full after-Stop review (live
+// lanes + the verbatim pass), using the saved bake-off words as the pass.
+const passProvider = flag("--verbatim");
+const passFile = passProvider ? join(dir, "verbatim", `${passProvider}.words.json`) : null;
+if (passFile && !existsSync(passFile)) throw new Error(`no ${passProvider} verbatim words for ${id} (npm run bakeoff first)`);
+const moments = passFile ? afterStopMoments(appLines, appTiming, JSON.parse(readFileSync(passFile, "utf8"))) : liveMoments;
 
 const f = (x: number | null | undefined, d = 2) => (x == null ? "—" : x.toFixed(d));
-console.log(`Recording ${id} (${meta.mode}, ${f(meta.durationSec, 1)} s)${run ? ` · app output from replay ${run}` : ""}`);
+console.log(`Recording ${id} (${meta.mode}, ${f(meta.durationSec, 1)} s)${run ? ` · app output from replay ${run}` : ""} · scoring ${passProvider ? `after Stop (live + ${passProvider} verbatim pass)` : "live only"}`);
 // Timing of the app run being judged: the original session, or a replay run.
 const sm0 = appTiming.providerT0.speechmatics;
 const dg0 = appTiming.providerT0.deepgram;
@@ -145,7 +153,7 @@ console.log(`  answer key: ${auto ? `autolabels.json (${auto.script ? `script ${
 // Stable ids (Phase 2): how many moments the live view showed at Stop kept
 // their id in the review.
 const liveIds = liveMomentIds(appLines);
-const reviewIds = new Set(moments.map((m) => m.id).filter((x): x is string => !!x));
+const reviewIds = new Set(liveMoments.map((m) => m.id).filter((x): x is string => !!x));
 const idsKept = liveIds && reviewIds.size > 0 ? { live: liveIds.size, kept: [...liveIds].filter((x) => reviewIds.has(x)).length } : null;
 if (idsKept) {
   const lost = [...liveIds!].filter((x) => !reviewIds.has(x));
@@ -171,19 +179,23 @@ if (truth) {
   if (nat.hit.length + nat.miss.length)
     console.log(`  natural stammers (your own, confirmed): found ${nat.hit.length}/${nat.hit.length + nat.miss.length} (${nat.hit.filter((h) => h.placement === "right").length} on the right word/gap)`);
   for (const m of r.misses) console.log(`  miss ${m.type} ${f(m.start)}–${f(m.end)} s${m.word != null ? ` on "${labels.words[m.word]?.text}"` : " (gap)"}`);
-  for (const m of r.falseAlarms) console.log(`  FA   ${m.source}:${m.raw} ${f(m.start)}–${f(m.end)} s${m.word ? ` on "${m.word}"` : ""}`);
+  for (const m of r.falseAlarms) console.log(`  FA   ${m.source}:${m.raw} ${f(m.start)}–${f(m.end)} s${m.word ? ` on "${m.word}"` : ""}${m.certainty === "possible" ? "  (shown as possible)" : ""}`);
+  const faPossible = r.falseAlarms.filter((m) => m.certainty === "possible").length;
+  if (r.falseAlarms.length) console.log(`  false alarms: ${r.falseAlarms.length - faPossible} drawn as likely, ${faPossible} as possible`);
   // One machine-readable line for before → after tables (scripts/compareRuns.mjs).
   console.log(
     "JSON " +
       JSON.stringify({
         id,
         run: run ?? null,
+        scored: passProvider ? `after-stop:${passProvider}` : "live",
         test: name,
         invalid,
         expected,
         found: r.hits.length,
         right,
         falseAlarms: r.falseAlarms.length,
+        falseAlarmsPossible: r.falseAlarms.filter((m) => m.certainty === "possible").length,
         falseAlarmsByType: r.falseAlarms.reduce<Record<string, number>>((a, m) => ((a[m.category] = (a[m.category] ?? 0) + 1), a), {}),
         idsKept: idsKept?.kept ?? null,
         idsLive: idsKept?.live ?? null,
