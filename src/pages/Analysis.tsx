@@ -53,13 +53,13 @@ import MomentTranscript from "../components/MomentTranscript";
 import { Button } from "../components/ui/Button";
 import { momentCategory, momentsFromSession, reviewWords as reviewWordsOf, type SessionMoment } from "../lib/sessionMoments";
 import {
-  CLOSER_NOTICE,
-  closerConsent,
-  runCloserListen,
-  savedCloserResult,
-  setCloserConsent,
-  type CloserResult,
-} from "../lib/closerListen";
+  VERBATIM_NOTICE,
+  verbatimConsent,
+  runVerbatimPass,
+  savedVerbatimPassResult,
+  setVerbatimConsent,
+  type VerbatimPassResult,
+} from "../lib/verbatimPass";
 import * as sessionAudio from "../lib/sessionAudio";
 import { useSessionSaveState } from "../lib/sessionSaveStatus";
 import * as rec from "../lib/debug/recorder";
@@ -424,37 +424,37 @@ export default function Analysis() {
     [account]
   );
 
-  // ── CLOSER LISTEN (after Stop): verbatim words from ElevenLabs ───────
+  // ── VERBATIM PASS (after Stop): verbatim words from ElevenLabs ───────
   // Asked first ("Your recording is sent to ElevenLabs to find stammers."),
   // then remembered. The words become the review's transcript; a reload
   // uses the saved result instead of sending the audio again. In dev,
   // /debug/review can attach saved bake-off words (no provider call).
-  const debugCloser = import.meta.env.DEV ? ((data?.debugCloser as CloserResult | undefined) ?? null) : null;
-  const [closer, setCloser] = useState<CloserResult | null>(() => debugCloser ?? (sessionId ? savedCloserResult(sessionId) : null));
-  const [closerBusy, setCloserBusy] = useState(false);
-  const [closerError, setCloserError] = useState<string | null>(null);
-  const [closerRemember, setCloserRemember] = useState(false);
-  const closerAudio = sessionId ? sessionAudio.sealedAudio(sessionId) : null;
+  const debugVerbatim = import.meta.env.DEV ? ((data?.debugVerbatim as VerbatimPassResult | undefined) ?? null) : null;
+  const [passResult, setPassResult] = useState<VerbatimPassResult | null>(() => debugVerbatim ?? (sessionId ? savedVerbatimPassResult(sessionId) : null));
+  const [verbatimBusy, setVerbatimBusy] = useState(false);
+  const [verbatimError, setVerbatimError] = useState<string | null>(null);
+  const [verbatimRemember, setVerbatimRemember] = useState(false);
+  const verbatimAudio = sessionId ? sessionAudio.sealedAudio(sessionId) : null;
   const signedIn = !!account && !account.isLocal;
-  const canCloser = !closer && !!closerAudio && !!sessionId;
-  const startCloser = useCallback(async (remember = false) => {
-    if (!sessionId || !closerAudio || closerBusy) return;
-    if (remember) setCloserConsent(true);
-    setCloserBusy(true);
-    setCloserError(null);
+  const canVerbatim = !passResult && !!verbatimAudio && !!sessionId;
+  const startVerbatim = useCallback(async (remember = false) => {
+    if (!sessionId || !verbatimAudio || verbatimBusy) return;
+    if (remember) setVerbatimConsent(true);
+    setVerbatimBusy(true);
+    setVerbatimError(null);
     try {
-      setCloser(await runCloserListen(sessionId, closerAudio.wav));
+      setPassResult(await runVerbatimPass(sessionId, verbatimAudio.wav));
     } catch (err) {
-      setCloserError((err as Error).message || "The closer listen isn't available right now.");
+      setVerbatimError((err as Error).message || "The verbatim pass isn't available right now.");
     } finally {
-      setCloserBusy(false);
+      setVerbatimBusy(false);
     }
-  }, [sessionId, closerAudio, closerBusy]);
-  const autoCloser = closerConsent();
+  }, [sessionId, verbatimAudio, verbatimBusy]);
+  const autoVerbatim = verbatimConsent();
   useEffect(() => {
-    if (canCloser && signedIn && closerConsent() && !closerBusy && !closerError) void startCloser();
+    if (canVerbatim && signedIn && verbatimConsent() && !verbatimBusy && !verbatimError) void startVerbatim();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canCloser, signedIn]);
+  }, [canVerbatim, signedIn]);
 
   // ── ONE MARKER PER MOMENT: the review's moments ───────────────────────
   const reviewMoments: SessionMoment[] = useMemo(() => {
@@ -469,7 +469,7 @@ export default function Analysis() {
       wordTags: tags,
       dspEvents: mergeAcousticEvents(acoustic, sensor),
       pauseEvents: Array.isArray(data?.pauseEvents) ? data.pauseEvents : [],
-      closerWords: closer?.words,
+      verbatimPassWords: passResult?.words,
       // the user's own annotations are moments too (on the word they chose)
       extraSources: officialEvents
         .filter((e) => e.source === "manual" && reviewStatusOf(e) !== "dismissed")
@@ -477,18 +477,18 @@ export default function Analysis() {
           const t = tokens.find((x: { id?: string }) => x.id === e.tokenId) as { startTimeMs: number; endTimeMs: number } | undefined;
           const start = (t?.startTimeMs ?? e.timeMs) / 1000;
           const end = (t?.endTimeMs ?? e.timeMs + 300) / 1000;
-          return { lane: "manual" as const, type: e.type, start, end, wordStartMs: closer ? undefined : Math.round(start * 1000) };
+          return { lane: "manual" as const, type: e.type, start, end, wordStartMs: passResult ? undefined : Math.round(start * 1000) };
         }),
     });
-  }, [data, closer, officialEvents]);
+  }, [data, passResult, officialEvents]);
   const reviewWordList = useMemo(
     () =>
       reviewWordsOf({
         tokens: Array.isArray(data?.transcriptTokens) ? data.transcriptTokens : [],
         hiddenKeys: Array.isArray(data?.transcriptHiddenKeys) ? (data.transcriptHiddenKeys as string[]) : [],
-        closerWords: closer?.words,
+        verbatimPassWords: passResult?.words,
       }),
-    [data, closer]
+    [data, passResult]
   );
 
   // Each moment (not pauses) is one item in "What Bolo noticed": the saved
@@ -1417,7 +1417,7 @@ export default function Analysis() {
         )}
 
         {/* ── AFTER-SESSION TRANSCRIPT: one marker per moment ───────────
-            The closer listen's verbatim words when there are any, else the
+            The verbatim pass's verbatim words when there are any, else the
             SAVED live transcript; every moment (lib/sessionMoments) is one
             marker on its word or in its gap. */}
         {(transcriptTokens.length > 0 || reviewWordList.length > 0) && (
@@ -1433,38 +1433,38 @@ export default function Analysis() {
                 Your Transcript
               </h3>
               <span className="ml-auto text-[10px] text-soft-gray/50">
-                {closer
-                  ? `closer listen (${closer.provider === "elevenlabs" ? "ElevenLabs" : "AssemblyAI"}) · ${reviewWordList.length} words`
+                {passResult
+                  ? `verbatim pass (${passResult.provider === "elevenlabs" ? "ElevenLabs" : "AssemblyAI"}) · ${reviewWordList.length} words`
                   : `${transcriptTokens.length} tokens · same as live`}
               </span>
             </div>
 
-            {/* The closer listen: asked first, then remembered */}
-            {canCloser && (
-              <div className="mb-3 rounded-xl bg-white/5 border border-white/10 px-3 py-2.5 text-xs text-soft-gray/80" role="note" data-testid="closer-notice">
-                <p className="font-medium text-white">{CLOSER_NOTICE}</p>
+            {/* The verbatim pass: asked first, then remembered */}
+            {canVerbatim && (
+              <div className="mb-3 rounded-xl bg-white/5 border border-white/10 px-3 py-2.5 text-xs text-soft-gray/80" role="note" data-testid="verbatim-notice">
+                <p className="font-medium text-white">{VERBATIM_NOTICE}</p>
                 {!signedIn ? (
-                  <p className="mt-1 text-soft-gray/70">Sign in to get a closer listen for stammers.</p>
-                ) : closerBusy ? (
+                  <p className="mt-1 text-soft-gray/70">Sign in to get a verbatim pass for stammers.</p>
+                ) : verbatimBusy ? (
                   <p className="mt-1 text-soft-gray/70" aria-live="polite">Listening closely…</p>
-                ) : autoCloser && !closerError ? null : (
+                ) : autoVerbatim && !verbatimError ? null : (
                   <div className="mt-2 flex flex-wrap items-center gap-3">
-                    <Button variant="glass" size="sm" onClick={() => void startCloser(closerRemember)}>
-                      {closerError ? "Try again" : "Find stammers"}
+                    <Button variant="glass" size="sm" onClick={() => void startVerbatim(verbatimRemember)}>
+                      {verbatimError ? "Try again" : "Find stammers"}
                     </Button>
                     <label className="inline-flex items-center gap-1.5 text-soft-gray/80">
-                      <input type="checkbox" checked={closerRemember} onChange={(e) => setCloserRemember(e.target.checked)} />
+                      <input type="checkbox" checked={verbatimRemember} onChange={(e) => setVerbatimRemember(e.target.checked)} />
                       Always do this after a session
                     </label>
-                    {closerError && <span className="text-amber-200/90" role="alert">{closerError}</span>}
+                    {verbatimError && <span className="text-amber-200/90" role="alert">{verbatimError}</span>}
                   </div>
                 )}
               </div>
             )}
-            {closer && !closer.debug && autoCloser && (
+            {passResult && !passResult.debug && autoVerbatim && (
               <p className="mb-3 text-[11px] text-soft-gray/60">
-                {CLOSER_NOTICE}{" "}
-                <button type="button" className="underline hover:text-white" onClick={() => setCloserConsent(false)}>
+                {VERBATIM_NOTICE}{" "}
+                <button type="button" className="underline hover:text-white" onClick={() => setVerbatimConsent(false)}>
                   Ask me first next time
                 </button>
               </p>

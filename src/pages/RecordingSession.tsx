@@ -451,7 +451,7 @@ export default function RecordingSession() {
     audio.setOnAudioData((buf, startSample) => {
       ws.sendAudio(buf, startSample);
       dg.sendAudio(buf, startSample);
-      // kept in memory for the after-Stop closer listen (lib/sessionAudio)
+      // kept in memory for the after-Stop verbatim pass (lib/sessionAudio)
       sessionAudio.push(buf, startSample, audio.getSampleRate());
     });
   }, [audio, ws.sendAudio, dg.sendAudio]);

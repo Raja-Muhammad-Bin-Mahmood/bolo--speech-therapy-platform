@@ -4,8 +4,8 @@
  *
  *   node scripts/reviewSnapshots.mjs <label> [id ...]
  *
- * Opens /debug/review?rec=<id>&closer=elevenlabs (the saved bake-off words
- * stand in for the after-Stop closer listen: no provider call) and saves the
+ * Opens /debug/review?rec=<id>&verbatim=elevenlabs (the saved bake-off words
+ * stand in for the after-Stop verbatim pass: no provider call) and saves the
  * transcript card and the full page to design-snapshots/<label>/ (gitignored).
  * Needs `npm run dev`; drives the installed Chrome through Playwright.
  */
@@ -27,7 +27,7 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, re
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 for (const id of ids) {
-  await page.goto(`${base}/debug/review?debug=1&rec=${id}&closer=elevenlabs`);
+  await page.goto(`${base}/debug/review?debug=1&rec=${id}&verbatim=elevenlabs`);
   await page.waitForURL(/\/analysis/, { timeout: 15000 });
   const card = page.getByRole("heading", { name: "Your Transcript" }).locator("xpath=ancestor::div[contains(@class,'mb-8')][1]");
   await card.waitFor({ timeout: 15000 });

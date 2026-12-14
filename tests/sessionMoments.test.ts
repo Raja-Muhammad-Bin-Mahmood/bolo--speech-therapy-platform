@@ -98,25 +98,25 @@ test("a gap moment between the two words doesn't split a filler echo or a repeti
   assert.deepEqual(m.map((x) => x.id), ["interjection:w17160", "block:g17160"]);
 });
 
-test("after Stop the closer words are the transcript and live lanes attach by time", async () => {
+test("after Stop the verbatim-pass words are the transcript and live lanes attach by time", async () => {
   const { momentsFromSession } = await import("../src/lib/sessionMoments");
   const tok = (word: string, s: number, e: number, source = "deepgram", type?: string) => ({ word, startTimeMs: s, endTimeMs: e, source, ...(type ? { disfluency: { type } } : {}) });
   // live: Deepgram heard "May" for "mat" and tagged nothing; a DSP block in a pause
   const tokens = [tok("the", 16100, 16400), tok("May", 22200, 22600), tok("um", 30000, 30300, "deepgram", "filler")];
-  const closerWords = [
+  const verbatimPassWords = [
     { text: "the", start: 16.13, end: 16.4 },
     { text: "m-", start: 21.86, end: 22.0 },
     { text: "mat.", start: 22.25, end: 22.6 },
     { text: "um", start: 30.0, end: 30.3 },
     { text: "next", start: 33.0, end: 33.3 },
   ];
-  const m = momentsFromSession({ tokens, closerWords, dspEvents: [{ type: "block", startTime: 31, endTime: 32.5 }] });
+  const m = momentsFromSession({ tokens, verbatimPassWords, dspEvents: [{ type: "block", startTime: 31, endTime: 32.5 }] });
   const rep = m.find((x) => x.category === "sound_repetition");
   assert.equal(rep?.word, "mat.");
-  assert.equal(rep?.certainty, "possible"); // the closer listen alone
+  assert.equal(rep?.certainty, "possible"); // the verbatim pass alone
   const filler = m.find((x) => x.category === "interjection");
-  assert.equal(filler?.certainty, "likely"); // closer + Deepgram's tag agree
-  assert.ok(filler?.sources.some((s) => s.lane === "token") && filler?.sources.some((s) => s.lane === "closer"));
+  assert.equal(filler?.certainty, "likely"); // verbatim pass + Deepgram's tag agree
+  assert.ok(filler?.sources.some((s) => s.lane === "token") && filler?.sources.some((s) => s.lane === "verbatimPass"));
   const block = m.find((x) => x.category === "block");
   assert.equal(block?.anchor, "gap");
   assert.equal(block?.certainty, "possible"); // silence alone is never a sure block

@@ -1,11 +1,11 @@
 /**
- * BOLO — the after-Stop "closer listen" (client side).
+ * BOLO — the after-Stop "verbatim pass" (client side).
  *
  * After the user agrees (the review shows "Your recording is sent to
  * ElevenLabs to find stammers."), the sealed session WAV (lib/sessionAudio)
  * goes to the verbatim-transcript edge function: ElevenLabs Scribe v2,
  * AssemblyAI as the fallback. The verbatim words come back on the session
- * clock and become the review's transcript (sessionMoments `closerWords`).
+ * clock and become the review's transcript (sessionMoments `verbatimPassWords`).
  * The result is kept in this browser (localStorage, per session) so a
  * reload of the review doesn't send the audio again.
  */
@@ -13,13 +13,13 @@ import { SUPABASE_URL } from "./supabase";
 import { describeProviderFailure, NETWORK_MESSAGE, ProviderAccessError, SIGN_IN_MESSAGES, userAccessToken } from "./providerAccess";
 import type { VerbatimResult } from "../../supabase/functions/_shared/verbatimTranscript";
 
-export type CloserResult = VerbatimResult & { debug?: boolean };
+export type VerbatimPassResult = VerbatimResult & { debug?: boolean };
 
-export const CLOSER_NOTICE = "Your recording is sent to ElevenLabs to find stammers.";
-const CONSENT_KEY = "bolo.closerListen.consent";
-const RESULT_KEY = (sessionId: string) => `bolo.closerListen.result.${sessionId}`;
+export const VERBATIM_NOTICE = "Your recording is sent to ElevenLabs to find stammers.";
+const CONSENT_KEY = "bolo.verbatimPass.consent";
+const RESULT_KEY = (sessionId: string) => `bolo.verbatimPass.result.${sessionId}`;
 
-export function closerConsent(): boolean {
+export function verbatimConsent(): boolean {
   try {
     return localStorage.getItem(CONSENT_KEY) === "yes";
   } catch {
@@ -27,7 +27,7 @@ export function closerConsent(): boolean {
   }
 }
 
-export function setCloserConsent(on: boolean): void {
+export function setVerbatimConsent(on: boolean): void {
   try {
     if (on) localStorage.setItem(CONSENT_KEY, "yes");
     else localStorage.removeItem(CONSENT_KEY);
@@ -36,16 +36,16 @@ export function setCloserConsent(on: boolean): void {
   }
 }
 
-export function savedCloserResult(sessionId: string): CloserResult | null {
+export function savedVerbatimPassResult(sessionId: string): VerbatimPassResult | null {
   try {
     const raw = localStorage.getItem(RESULT_KEY(sessionId));
-    return raw ? (JSON.parse(raw) as CloserResult) : null;
+    return raw ? (JSON.parse(raw) as VerbatimPassResult) : null;
   } catch {
     return null;
   }
 }
 
-function saveCloserResult(sessionId: string, r: CloserResult): void {
+function saveVerbatimPassResult(sessionId: string, r: VerbatimPassResult): void {
   try {
     localStorage.setItem(RESULT_KEY(sessionId), JSON.stringify({ provider: r.provider, words: r.words, durationSec: r.durationSec }));
   } catch {
@@ -55,9 +55,9 @@ function saveCloserResult(sessionId: string, r: CloserResult): void {
 
 /** Send the WAV and return the verbatim words. Throws ProviderAccessError
  *  with a message ready to show. */
-export async function runCloserListen(sessionId: string, wav: Uint8Array): Promise<CloserResult> {
+export async function runVerbatimPass(sessionId: string, wav: Uint8Array): Promise<VerbatimPassResult> {
   const token = await userAccessToken();
-  if (!token) throw new ProviderAccessError("sign-in", SIGN_IN_MESSAGES.closer);
+  if (!token) throw new ProviderAccessError("sign-in", SIGN_IN_MESSAGES.verbatim);
   let res: Response;
   try {
     res = await fetch(`${SUPABASE_URL}/functions/v1/verbatim-transcript`, {
@@ -75,10 +75,10 @@ export async function runCloserListen(sessionId: string, wav: Uint8Array): Promi
     body = null;
   }
   if (!res.ok || !body || !Array.isArray(body.words)) {
-    const d = describeProviderFailure(res.ok ? 502 : res.status, "closer", body);
+    const d = describeProviderFailure(res.ok ? 502 : res.status, "verbatim", body);
     throw new ProviderAccessError(d.kind, d.message, res.status, typeof body?.class === "string" ? body.class : null);
   }
-  const result = body as CloserResult;
-  saveCloserResult(sessionId, result);
+  const result = body as VerbatimPassResult;
+  saveVerbatimPassResult(sessionId, result);
   return result;
 }

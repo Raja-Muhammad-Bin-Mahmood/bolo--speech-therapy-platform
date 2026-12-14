@@ -15,7 +15,7 @@ import {
 } from "../_shared/verbatimTranscript.ts";
 
 /**
- * verbatim-transcript — the after-Stop "closer listen" for stammers.
+ * verbatim-transcript — the after-Stop "verbatim pass" for stammers.
  *
  * The client POSTs the session audio (16-bit mono PCM WAV, ≤ 10 min) as the
  * raw body. It goes to ElevenLabs Scribe v2 (verbatim, word timestamps,
@@ -150,7 +150,7 @@ Deno.serve(async (req: Request) => {
   if (!ELEVENLABS_API_KEY && !ASSEMBLYAI_API_KEY) {
     console.error("verbatim-transcript: ELEVENLABS_API_KEY and ASSEMBLYAI_API_KEY missing");
     await g.refund();
-    return json({ class: "missing-secret", error: "The closer listen isn't configured." }, 500);
+    return json({ class: "missing-secret", error: "The verbatim pass isn't configured." }, 500);
   }
 
   // Read and check the audio before spending anything upstream.
@@ -194,9 +194,9 @@ Deno.serve(async (req: Request) => {
       const status = err instanceof Upstream ? err.status : null;
       console.error(`verbatim-transcript: AssemblyAI failed (${status ?? "no status"}):`, String((err as Error).message).slice(0, 300));
       await g.refund();
-      return json({ class: classifyUpstream(status), error: "The closer listen isn't available right now." }, 502);
+      return json({ class: classifyUpstream(status), error: "The verbatim pass isn't available right now." }, 502);
     }
   }
   await g.refund();
-  return json({ class: fallbackReason ?? "unknown", error: "The closer listen isn't available right now." }, 502);
+  return json({ class: fallbackReason ?? "unknown", error: "The verbatim pass isn't available right now." }, 502);
 });

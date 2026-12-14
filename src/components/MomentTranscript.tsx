@@ -1,7 +1,7 @@
 /**
  * BOLO — MomentTranscript: the review transcript with ONE marker per moment.
  *
- * Draws the review's words (the closer listen's verbatim words after Stop,
+ * Draws the review's words (the verbatim pass's verbatim words after Stop,
  * else the saved live transcript) and the session's moments
  * (lib/sessionMoments): each moment is one marker, on its word (a
  * repetition run is one marker over the whole run) or, for blocks and
@@ -40,7 +40,7 @@ const TONE: Record<string, string> = {
 };
 
 const LANE_NAMES: Record<MomentLane, string> = {
-  closer: "closer listen",
+  verbatimPass: "verbatim pass",
   verbatim: "Speechmatics part-words",
   token: "live transcript",
   tag: "Speechmatics tag",

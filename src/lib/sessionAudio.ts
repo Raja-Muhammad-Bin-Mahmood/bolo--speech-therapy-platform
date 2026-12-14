@@ -3,11 +3,11 @@
  *
  * The capture hook hands every PCM chunk to the providers with its sample
  * position; the session pages also hand it here. At Stop the chunks are
- * sealed into one 16 kHz mono WAV for the after-Stop closer listen
- * (lib/closerListen.ts). Nothing is stored: it lives in this tab's memory
+ * sealed into one 16 kHz mono WAV for the after-Stop verbatim pass
+ * (lib/verbatimPass.ts). Nothing is stored: it lives in this tab's memory
  * and is dropped when the next session starts or the review is left.
  * Sample 0 is the session clock's t = 0 (the first captured sample), so the
- * closer listen's word times are session times.
+ * verbatim pass's word times are session times.
  */
 import { encodeWav } from "./debug/wav";
 import { MAX_AUDIO_SECONDS } from "../../supabase/functions/_shared/verbatimTranscript";

@@ -75,13 +75,13 @@ export function momentCategory(raw: string): MomentCategory {
 
 /** verbatim = a provider kept a part-word ("per per per Paris"):
  *  src/lib/verbatimEvents.ts on the Speechmatics final words.
- *  closer = the after-Stop closer listen (ElevenLabs Scribe v2, verbatim),
+ *  verbatimPass = the after-Stop verbatim pass (ElevenLabs Scribe v2, verbatim),
  *  read with the same rules. */
-export type MomentLane = "dsp" | "tag" | "token" | "pause" | "verbatim" | "closer" | "manual";
+export type MomentLane = "dsp" | "tag" | "token" | "pause" | "verbatim" | "verbatimPass" | "manual";
 
 /** How sure Bolo is, shown before the user answers:
  *  likely   two lanes agree, or a provider tagged the word itself;
- *  possible one weak lane alone: the closer listen alone, or the acoustic
+ *  possible one weak lane alone: the verbatim pass alone, or the acoustic
  *           lane alone (silence or a held sound with no word evidence).
  *  Either way it stays a suggestion until the user confirms it. */
 export type MomentCertainty = "likely" | "possible";
@@ -145,19 +145,19 @@ export function momentWords(wordsIn: readonly MomentWord[]): MomentWord[] {
   return [...wordsIn].filter((w) => norm(w.text) !== "").sort((a, b) => a.start - b.start);
 }
 
-const WEAK_ALONE = new Set<MomentLane>(["closer", "dsp"]);
+const WEAK_ALONE = new Set<MomentLane>(["verbatimPass", "dsp"]);
 /** Kinds a verbatim transcript can see (blocks and prolongations it can't). */
 const TEXT_KINDS = new Set<MomentCategory>(["sound_repetition", "word_repetition", "revision", "interjection", "fragment"]);
 const LIVE_LANES = new Set<MomentLane>(["token", "tag", "dsp"]);
-export function certaintyOf(sources: readonly MomentSource[], category?: MomentCategory, afterCloser = false): MomentCertainty {
+export function certaintyOf(sources: readonly MomentSource[], category?: MomentCategory, afterVerbatimPass = false): MomentCertainty {
   const lanes = new Set(sources.map((s) => s.lane));
   if (lanes.has("manual")) return "likely";
   if (lanes.size === 1 && WEAK_ALONE.has([...lanes][0])) return "possible";
   // A block needs struggle evidence: one live lane alone is a guess.
   if (category === "block" && lanes.size === 1 && LIVE_LANES.has([...lanes][0])) return "possible";
-  // After the closer listen, a text-kind event it didn't hear, reported
+  // After the verbatim pass, a text-kind event it didn't hear, reported
   // only by the live lanes, is a guess.
-  if (afterCloser && category && TEXT_KINDS.has(category) && [...lanes].every((l) => LIVE_LANES.has(l))) return "possible";
+  if (afterVerbatimPass && category && TEXT_KINDS.has(category) && [...lanes].every((l) => LIVE_LANES.has(l))) return "possible";
   return "likely";
 }
 
@@ -193,7 +193,7 @@ function bestWord(words: MomentWord[], s: MomentSource): { idx: number; share: n
   return { idx, share };
 }
 
-export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly MomentSource[], opts: { afterCloser?: boolean } = {}): SessionMoment[] {
+export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly MomentSource[], opts: { afterVerbatimPass?: boolean } = {}): SessionMoment[] {
   const words = momentWords(wordsIn);
   const byId = new Map<string, SessionMoment>();
 
@@ -273,7 +273,7 @@ export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly
     merged.push(m);
     lastOf.set(m.category, m);
   }
-  for (const m of merged) m.certainty = certaintyOf(m.sources, m.category, opts.afterCloser);
+  for (const m of merged) m.certainty = certaintyOf(m.sources, m.category, opts.afterVerbatimPass);
   return merged.sort((a, b) => a.start - b.start);
 }
 
@@ -316,10 +316,10 @@ export function momentsFromSession(p: {
   wordTags?: Iterable<[string, string]>;
   dspEvents?: readonly TimedEvent[];
   pauseEvents?: readonly PauseLike[];
-  /** After Stop: the closer listen's verbatim words (session clock). When
+  /** After Stop: the verbatim pass's verbatim words (session clock). When
    *  given, they are the words the review shows; the live lanes attach to
    *  them by time. */
-  closerWords?: readonly VWord[];
+  verbatimPassWords?: readonly VWord[];
   /** more reports to merge in (the user's own annotations: lane "manual") */
   extraSources?: readonly MomentSource[];
 }): SessionMoment[] {
@@ -327,11 +327,11 @@ export function momentsFromSession(p: {
   const shown = p.tokens.filter(
     (t) => !(t.source === "speechmatics" && hidden.has(`${t.startTimeMs}-${t.endTimeMs}`))
   );
-  const closer = p.closerWords && p.closerWords.length ? p.closerWords : null;
+  const passWords = p.verbatimPassWords && p.verbatimPassWords.length ? p.verbatimPassWords : null;
   const words = reviewWords(p);
-  // On the closer words a live lane's own word key no longer names a shown
+  // On the verbatim-pass words a live lane's own word key no longer names a shown
   // word: those sources attach by time instead.
-  const onLive = (ms: number) => (closer ? undefined : ms);
+  const onLive = (ms: number) => (passWords ? undefined : ms);
   const sources: MomentSource[] = [];
   const smShown = new Set(shown.filter((t) => t.source === "speechmatics").map((t) => `${t.startTimeMs}-${t.endTimeMs}`));
   for (const t of shown) {
@@ -348,23 +348,23 @@ export function momentsFromSession(p: {
   }
   for (const e of p.dspEvents ?? []) sources.push({ lane: "dsp", type: e.type, start: e.startTime, end: e.endTime });
   sources.push(...partWordSources(p.tokens, words));
-  if (closer) sources.push(...closerSources(closer));
+  if (passWords) sources.push(...verbatimPassSources(passWords));
   sources.push(...(p.extraSources ?? []));
   for (const pe of p.pauseEvents ?? []) {
     if (pe.shouldColor === false) continue;
     sources.push({ lane: "pause", type: pe.type, start: pe.startTime, end: pe.endTime });
   }
-  return buildMoments(words, sources, { afterCloser: !!closer });
+  return buildMoments(words, sources, { afterVerbatimPass: !!passWords });
 }
 
-/** The words the review shows (before momentWords' filter): the closer
- *  listen's words when there are any, else the shown live tokens. */
+/** The words the review shows (before momentWords' filter): the verbatim-pass
+ *  words when there are any, else the shown live tokens. */
 export function reviewWords(p: {
   tokens: readonly TokenLike[];
   hiddenKeys?: readonly string[] | ReadonlySet<string>;
-  closerWords?: readonly VWord[];
+  verbatimPassWords?: readonly VWord[];
 }): MomentWord[] {
-  if (p.closerWords && p.closerWords.length) return p.closerWords.map((w) => ({ text: w.text, start: w.start, end: w.end, provider: "closer" }));
+  if (p.verbatimPassWords && p.verbatimPassWords.length) return p.verbatimPassWords.map((w) => ({ text: w.text, start: w.start, end: w.end, provider: "verbatimPass" }));
   const hidden = p.hiddenKeys instanceof Set ? p.hiddenKeys : new Set(p.hiddenKeys ?? []);
   return p.tokens
     .filter((t) => !(t.source === "speechmatics" && hidden.has(`${t.startTimeMs}-${t.endTimeMs}`)))
@@ -394,12 +394,12 @@ function partWordSources(tokens: readonly TokenLike[], shown: readonly MomentWor
   return out;
 }
 
-/** The closer listen read with the shared rules. The words are the shown
+/** The verbatim pass read with the shared rules. The words are the shown
  *  words here, so an event with a target sits on that word. */
-function closerSources(words: readonly VWord[]): MomentSource[] {
+function verbatimPassSources(words: readonly VWord[]): MomentSource[] {
   return verbatimEvents(words).map((e) =>
     e.target && e.type !== "revision"
-      ? { lane: "closer" as const, type: e.type, start: e.start, end: e.end, wordStartMs: Math.round(e.target.start * 1000) }
-      : { lane: "closer" as const, type: e.type, start: e.start, end: e.end }
+      ? { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end, wordStartMs: Math.round(e.target.start * 1000) }
+      : { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end }
   );
 }
