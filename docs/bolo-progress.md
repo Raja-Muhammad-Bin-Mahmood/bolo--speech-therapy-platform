@@ -171,6 +171,15 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
   - confirmed shows a check; dismissed isn't drawn;
   - "What Bolo noticed" lists one item per moment.
   - Possible means: one weak lane alone (the verbatim pass or sound analysis), a live-only text event the verbatim pass didn't hear, or a block from one live lane.
+- **Live 2026-12-14/15:**
+  - migration `verbatim_transcript_grants` applied;
+  - `verbatim-transcript` v1 deployed (verify_jwt true);
+  - checks passed: no auth 401, anon key 401, foreign origin 403 with no CORS headers, allowed-origin preflight 204 with CORS, GET 405, refund on failure (no grant left).
+  - The real signed-in run reached the function, but the function reported both API keys missing (the project's Edge Function secrets don't list them), so nothing was sent to a provider. To do: the user adds the secrets, then repeat the one real run and read `zeroRetention` / `storedCopy` from the response or the log line.
+- Renamed "closer listen" → "verbatim pass" (code, storage keys, lane `verbatimPass`, debug `?verbatim=`, UI text) so it isn't confused with Closer mode.
+- test:recordings now scores the after-Stop review: live lanes + the saved ElevenLabs words as the verbatim pass (`check:rec --verbatim elevenlabs`; `--live-only` for the old view). The review screen and the checks share `momentsFromPayload`.
+  - Baseline from fresh replays: T1 1/1 FA0, T2 0/0 FA1, T3 4/4 FA6, T4 3/3 FA2, T5 4/4 FA2.
+  - Every false alarm is drawn as "possible" (mostly single-lane DSP blocks).
 - Dev: `/debug/review?debug=1&rec=<id>&verbatim=elevenlabs` opens the review from a recording with the saved bake-off words (no provider call). `node scripts/reviewSnapshots.mjs <label>` saves screenshots to `design-snapshots/`. The dev server must be restarted once to serve `verbatim/` files.
 
 ### Bake-off done, manual labelling dropped (user, 2026-12-14)
