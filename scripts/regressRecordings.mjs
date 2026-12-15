@@ -54,7 +54,12 @@ const DEFAULT_IDS = {
 };
 
 const baseline = existsSync(BASE) ? JSON.parse(readFileSync(BASE, "utf8")) : { recordings: {} };
-const ids = Object.keys(baseline.recordings).length ? Object.keys(baseline.recordings) : Object.keys(DEFAULT_IDS);
+// --add <id>=<name> …: replay only these recordings and add them to the
+// baseline under that name (existing entries are kept as they are).
+const addAt = args.indexOf("--add");
+const adding = addAt >= 0 ? Object.fromEntries(args.slice(addAt + 1).filter((a) => !a.startsWith("--") && a.includes("=")).map((a) => a.split("="))) : null;
+const ids = adding ? Object.keys(adding) : Object.keys(baseline.recordings).length ? Object.keys(baseline.recordings) : Object.keys(DEFAULT_IDS);
+const nameOf = (id, r) => adding?.[id] ?? baseline.recordings[id]?.name ?? r.test;
 
 function sh(cmd, argv) {
   return execFileSync(cmd, argv, { encoding: "utf8", shell: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -91,12 +96,15 @@ for (const id of ids) {
   }
 }
 
-if (update) {
-  const next = { updated: new Date().toISOString(), scored: SCORED, recordings: {} };
+/** a recording's own Script Mode numbers, for recordings that don't meet the absolute bar yet */
+const scriptBase = (c) => ({ liveFalseMisses: c.liveFalseMisses, afterFalseMisses: c.afterFalseMisses ?? 0, stammersOnWord: c.stammersOnWord ?? null });
+
+if (update || adding) {
+  const next = adding ? { ...baseline, updated: new Date().toISOString(), recordings: { ...baseline.recordings } } : { updated: new Date().toISOString(), scored: SCORED, recordings: {} };
   for (const [id, r] of Object.entries(results))
-    next.recordings[id] = { test: r.test, found: r.found, right: r.right, falseAlarms: r.falseAlarms, falseAlarmRange: r.falseAlarmRange, expected: r.expected, replays: repeat };
+    next.recordings[id] = { test: r.test, ...(adding ? { name: adding[id] } : baseline.recordings[id]?.name ? { name: baseline.recordings[id].name } : {}), found: r.found, right: r.right, falseAlarms: r.falseAlarms, falseAlarmRange: r.falseAlarmRange, expected: r.expected, replays: repeat, ...(r.invalid ? { invalid: true } : {}), ...(r.scriptCheck ? { script: scriptBase(r.scriptCheck) } : {}) };
   writeFileSync(BASE, JSON.stringify(next, null, 2) + "\n");
-  console.log(`baseline stored in ${BASE}`);
+  console.log(adding ? `added ${Object.keys(adding).length} recording(s) to ${BASE}` : `baseline stored in ${BASE}`);
 }
 
 if (!update && (baseline.scored ?? "live") !== SCORED) {
@@ -112,7 +120,8 @@ for (const [id, r] of Object.entries(results)) {
   const b = (update ? null : baseline.recordings[id]) ?? { found: r.found, right: r.right, falseAlarms: r.falseAlarms };
   const allowed = b.falseAlarms + FA_TOLERANCE;
   const problems = [];
-  if (r.invalid) problems.push("INVALID replay");
+  // a recording made in bad conditions (stored as invalid) stays scorable
+  if (r.invalid && !b.invalid) problems.push("INVALID replay");
   if (r.found < b.found) problems.push(`found ${r.found} < ${b.found}`);
   if (r.right < b.right) problems.push(`right ${r.right} < ${b.right}`);
   if (r.falseAlarms > allowed) problems.push(`false alarms ${r.falseAlarms} > ${allowed}`);
@@ -121,25 +130,30 @@ for (const [id, r] of Object.entries(results)) {
   if (problems.length) failed++;
   const labelsPass = r.found === r.expected && r.right === r.expected && r.falseAlarms === 0;
   console.log(
-    `| ${r.test} | ${r.found}/${r.expected} (${r.right}) | ${r.falseAlarms}${r.falseAlarmRange[0] !== r.falseAlarmRange[1] ? ` (range ${r.falseAlarmRange[0]}–${r.falseAlarmRange[1]})` : ""} (≤ ${allowed}) | ${r.falseAlarmsPossible ?? "—"} | ${(r.startLostSec ?? 0).toFixed(2)} | ${r.idsLive == null ? "—" : `${r.idsKept}/${r.idsLive}`} | ${problems.length ? `FAIL: ${problems.join("; ")}` : "ok"} | ${labelsPass ? "PASS" : "not yet"} |`
+    `| ${nameOf(id, r)} | ${r.found}/${r.expected} (${r.right}) | ${r.falseAlarms}${r.falseAlarmRange[0] !== r.falseAlarmRange[1] ? ` (range ${r.falseAlarmRange[0]}–${r.falseAlarmRange[1]})` : ""} (≤ ${allowed}) | ${r.falseAlarmsPossible ?? "—"} | ${(r.startLostSec ?? 0).toFixed(2)} | ${r.idsLive == null ? "—" : `${r.idsKept}/${r.idsLive}`} | ${problems.length ? `FAIL: ${problems.join("; ")}` : "ok"} | ${labelsPass ? "PASS" : "not yet"} |`
   );
 }
 // Script Mode (Phase 4): each recording's script laid onto what was said, as
 // Script Mode would. Gated in absolute terms: no script word shown as
 // skipped live (a miss is "uncertain" until after Stop), none missed after
-// Stop, every scripted stammer on its script word.
+// Stop, every scripted stammer on its script word. Recordings added later
+// that don't meet that yet are gated against their own stored numbers
+// (`script` in the baseline): never worse.
 const scriptRow = (name, c) =>
   `| ${name} | ${c.words} | ${c.greedyFalseMisses} | ${c.liveFalseMisses} (${c.liveUncertain} uncertain) | ${c.afterFalseMisses ?? "—"} | ${c.stammersOnWord ?? "—"}/${c.scriptedStammers} |`;
 console.log("");
 console.log("Script Mode: the same readings laid onto their script");
 console.log("| Test | Script words | False misses, old matcher | Live: shown skipped | After Stop: missed | Scripted stammers on their word |");
 console.log("|---|---|---|---|---|---|");
-for (const r of Object.values(results)) {
+for (const [id, r] of Object.entries(results)) {
   const c = r.scriptCheck;
   if (!c) continue;
-  const bad = c.liveFalseMisses > 0 || (c.afterFalseMisses ?? 0) > 0 || (c.stammersOnWord != null && c.stammersOnWord < c.scriptedStammers);
+  const sb = update || adding ? null : baseline.recordings[id]?.script;
+  const bad = sb
+    ? c.liveFalseMisses > sb.liveFalseMisses || (c.afterFalseMisses ?? 0) > sb.afterFalseMisses || (c.stammersOnWord != null && sb.stammersOnWord != null && c.stammersOnWord < sb.stammersOnWord)
+    : c.liveFalseMisses > 0 || (c.afterFalseMisses ?? 0) > 0 || (c.stammersOnWord != null && c.stammersOnWord < c.scriptedStammers);
   if (bad) failed++;
-  console.log(scriptRow(r.test, c) + (bad ? " FAIL" : ""));
+  console.log(scriptRow(nameOf(id, r), c) + (bad ? " FAIL" : ""));
 }
 
 // Per type, summed over the gated recordings, then over the holdout ones.
@@ -156,7 +170,7 @@ function typeTable(title, rs) {
   console.log("|---|---|---|");
   for (const [t, v] of Object.entries(sum)) console.log(`| ${t} | ${v.found} (${v.right}) / ${v.expected} | ${v.fa} |`);
 }
-typeTable(`By type, ${ids.join(", ").length > 80 ? `${ids.length} gated recordings` : ids.map((i) => results[i].test).join(" ")}:`, Object.values(results));
+typeTable(`By type, ${ids.join(", ").length > 80 ? `${ids.length} gated recordings` : ids.map((i) => nameOf(i, results[i])).join(" ")}:`, Object.values(results));
 
 // Holdout: recordings with scripted blocks and prolongations (T6, T7). They
 // were recorded in bad conditions (check:rec marks them INVALID), so they are

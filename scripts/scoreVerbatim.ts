@@ -169,7 +169,11 @@ for (const id of readdirSync(root).sort()) {
     }
     if (!best || cov > best.coverage) best = { script: sc, coverage: cov, maps, lex };
   }
-  const script = best && best.coverage >= 0.6 ? best.script : null;
+  // ≥ 60 % of the script's words; ≥ 50 % when test.json names the same
+  // script (cut-off words like "Tues--" don't count toward coverage, so a
+  // restart test read as written can land just under 60 %).
+  const needed = best && claimed && best.script.id.toLowerCase() === String(claimed).toLowerCase() ? 0.5 : 0.6;
+  const script = best && best.coverage >= needed ? best.script : null;
   const keyWords: Rec["keyWords"] = [];
   const scriptEvents: KeyEvent[] = [];
   const pauses: Span[] = [];
@@ -215,7 +219,17 @@ for (const id of readdirSync(root).sort()) {
       const prev = keyWords[e.from - 1];
       let span: Span;
       if (e.where === "gapBefore") span = { start: prev ? prev.end : Math.max(0, w.start - 1.2), end: w.start };
-      else if (e.type === "sound_repetition" || e.type === "prolongation") span = { start: prev ? Math.min(prev.end, w.start) : Math.max(0, w.start - 1.5), end: w.end };
+      else if (e.type === "sound_repetition" || e.type === "prolongation") {
+        let start = prev ? Math.min(prev.end, w.start) : Math.max(0, w.start - 1.5);
+        // words said between the previous script word and this one (a
+        // re-read sentence) end the lead-in; attempts at this word's sound
+        // ("Mm, m-mm" before "my") are part of it
+        const first = w.text[0];
+        for (const t of TIMERS)
+          for (const l of best!.lex.get(t) ?? [])
+            if (prev && l.start >= prev.end && l.end <= w.start && l.end > start && l.text[0] !== first) start = l.end;
+        span = { start: Math.min(start, w.start), end: w.end };
+      }
       else span = { start: w.start, end: keyWords[e.to ?? e.from].end };
       if (e.type === "word_repetition") {
         // the whole run of that word as said ("we, we, we, we, we, we"), not
