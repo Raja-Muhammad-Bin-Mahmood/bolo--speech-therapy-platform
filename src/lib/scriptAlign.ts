@@ -91,6 +91,9 @@ const COST = {
   skip: 0.9,
 };
 
+/** Bonus per script word reached, for choosing where the reader is (see alignScript). */
+const PROGRESS = 0.25;
+
 const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm", "uhm", "umm", "uhh", "mmm"]);
 
 const bare = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, "");
@@ -229,9 +232,16 @@ export function alignScript(scriptTokens: readonly string[], spokenIn: readonly 
       }
     }
   }
-  // Free end: script words after the reader's position are unread, not skipped.
+  // Free end: script words after the reader's position are unread, not
+  // skipped. Each script word reached earns PROGRESS: without it, a reading
+  // that starts with a misheard or stammered word ("But per per per Paris
+  // The" for "My brother lives in Paris. The") costs less as all-insertions
+  // than as a reading, and the cursor stays on the first word for good.
+  // PROGRESS < insertion→substitution gap (0.4), so one stray trailing word
+  // is still not read as the next script word.
   let endJ = 0;
-  for (let j = 0; j <= m; j++) if (D[at(n, j)] < D[at(n, endJ)] - 1e-9) endJ = j;
+  const endCost = (j: number) => D[at(n, j)] - PROGRESS * j;
+  for (let j = 0; j <= m; j++) if (endCost(j) < endCost(endJ) - 1e-9) endJ = j;
 
   const moves: { move: Move; i: number; j: number }[] = [];
   for (let i = n, j = endJ; i > 0 || j > 0; ) {

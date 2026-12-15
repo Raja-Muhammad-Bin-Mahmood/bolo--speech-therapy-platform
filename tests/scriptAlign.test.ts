@@ -93,3 +93,15 @@ test("the same word transcribed twice (overlapping in time) is one word, not a r
   assert.equal(a.stutterLike.repetitions, 0);
   assert.ok(a.script.slice(0, 4).every((s) => s.state === "read" && s.stammers.length === 0));
 });
+
+test("the reader's place moves on when the reading starts with misheard words (the cursor stuck on 'My')", () => {
+  const T5 = "My brother lives in Paris. The cat sat on the mat.".split(/\s+/);
+  // what Speechmatics finalised for "My b-b-b-brother lives in P-P-Paris. The"
+  const a = alignScript(T5, say("But per per per Paris The"));
+  assert.equal(T5[a.frontier], "cat");
+  assert.equal(a.script[4].state, "read"); // Paris
+  // a late start: the first words weren't heard at all
+  assert.equal(T5[alignScript(T5, say("per Paris The cat")).frontier], "sat");
+  // one stray word after the last read word does not move the place on
+  assert.equal(T5[alignScript(T5, say("My brother lives banana")).frontier], "in");
+});
