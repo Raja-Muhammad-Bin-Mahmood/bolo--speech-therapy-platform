@@ -22,7 +22,8 @@ import { join } from "node:path";
 import { appTokens, eventOrigin, labelsFromAuto, parseLines, providerWords, recTiming, type AutoLabels, type Labels, type RecMeta } from "../src/lib/debug/recordingModel";
 import { afterStopMoments, appMoments, countBy, evaluateLabels, liveMomentIds, normWord } from "../src/lib/debug/evaluate";
 import { cleanScript, testScript } from "../src/lib/debug/testScripts";
-import { wavSamples } from "../src/lib/passAcoustics";
+import { passTuning, wavSamples } from "../src/lib/passAcoustics";
+import { verbatimTuning } from "../src/lib/verbatimEvents";
 import { alignScript, momentsOnScript, type SpokenWord } from "../src/lib/scriptAlign";
 import { scriptWordMatches } from "../src/lib/scriptWordMatch";
 
@@ -33,6 +34,16 @@ const flag = (name: string) => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 };
+
+// --tune '{"blockMinSec":2}': try rule thresholds (scripts/tunePass.mjs)
+const tune = flag("--tune");
+if (tune)
+  for (const [k, v] of Object.entries(JSON.parse(tune) as Record<string, number | boolean | null>)) {
+    const value = v === null ? Infinity : v; // JSON has no Infinity: null = off
+    if (k in passTuning) (passTuning as Record<string, unknown>)[k] = value;
+    else if (k in verbatimTuning) (verbatimTuning as Record<string, unknown>)[k] = value;
+    else throw new Error(`--tune: unknown setting ${k}`);
+  }
 
 let id = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--")) ?? "latest";
 if (id === "latest") {

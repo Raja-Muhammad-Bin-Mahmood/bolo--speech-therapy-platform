@@ -6,6 +6,7 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Test sc
 - **Phase 1: done** (2026-12-13). The Closer recording (e) is deferred by the user.
 - **Phase 2: done** (2026-12-13). Waiting for the user's go-ahead for Phase 3.
 - **Phase 4: done** (2026-12-15), Script Mode alignment. **Phase 5: done** (2026-12-15), the live transcript line and the Free Practice / Script Mode layouts. Details below. Waiting for the user's re-recordings (no VPN) and one Script Mode reading.
+- **Phase 7: done** (2026-12-15): rules tuned by leave-one-out, Script Mode cursor fixed. Signed-in E2E still blocked (see Phase 7).
 - **Phase 6: done except the signed-in E2E run** (2026-12-15): T5–T10 in the regression set, review answers save, verbatim pass runs with status, E2E test. Waiting for `E2E_EMAIL` / `E2E_PASSWORD` in `.env.local` and a Rainy Day re-recording.
 - **Phase 3: in progress** (2026-12-13). Step 1 tooling done, the user is labelling; step 2 research written (`docs/detection-research.md`); Options 2/3 on hold (user, 2026-12-13): verbatim bake-off first (below). Waiting for the user's keys and "yes" to run it.
 
@@ -300,6 +301,27 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
   - `--smoke`: a made-up local session, every database write rejected; checks that failures show on screen. 32/32 pass.
   - Real run: needs `E2E_EMAIL` / `E2E_PASSWORD` for the test account in `.env.local`. It signs in, answers markers, reads the rows back, then deletes the test sessions' rows and signs out locally.
 - **Cleanup:** 3 automatic rows my debug review added to session-mxoi2glw deleted, and its test `review-answers.json` removed.
+
+## Phase 7 — after-Stop rules by leave-one-out, Script Mode cursor (2026-12-15)
+- **Tuning tool:** `node scripts/tunePass.mjs [--detail] [--baseline '{…}']`. It scores every recording that has ElevenLabs words and an answer key (23 takes) with `check:rec --tune`, offline. It tries each rule value with the others at default, then does leave-one-out: each take is scored with values chosen on the other 22. Thresholds live in `passTuning` (`src/lib/passAcoustics.ts`) and `verbatimTuning` (`src/lib/verbatimEvents.ts`).
+- **Results (committed rules → leave-one-out), 23 takes:**
+  - prolongation 7 (6 right) / 11 → 10 (10) / 11, false alarms 8 → 7;
+  - repetition false alarms 7 → 5;
+  - blocks 4 (4) / 7 unchanged;
+  - restarts 7 (4) → 5 (4) under LOO. With the final settings on all takes: 6 (6) / 8.
+- **New rules:**
+  - **Hissed lead-in (validated by LOO):** a quiet held "ssss" before an s/z/f/th word. Detected by zero-crossing rate, not loudness. Needs 1 s of hiss, breaks up to 0.5 s, crossing rate ≥ 0.3 per sample. Every fold picks it. Fixes "Sunday" in all three T6 takes.
+  - **"f-fish" held onset (1.2 s):** a continuant stammered spelling with a long held stretch is a prolongation, not a sound repetition.
+  - **"Mm, m-mm, my" (1.5 s):** a held sound leading into its word sits on that word and takes over the "Mm"/"m-mm" readings.
+  - Both held rules fix T6c and change nothing in the other 22 takes. That's only one example each, so they're not LOO-proven.
+  - **Restart anchor:** an abandoned cut-off ("Tues--", "the--") marks the restart where the phrase began: the repeated word ("on"), else the clause start ("I"), stepping over an earlier try ("I wa- I went"). This follows the T8 script; the gated T8 goes 0 → 2 on the right word. Not LOO-proven: the only other T8 take is INVALID, and its keys disagree on placement. Natural keys (from `scoreVerbatim`) mark the cut-off word; scripted keys mark the phrase start.
+- **Kept:**
+  - Block gap stays 3 s. 2.5 s catches one T7c block but adds one false alarm; 2 s adds 4 false alarms in T1 takes (thinking pauses).
+  - Prolongation minimum stays 0.5 s; 0.7 s only removes one false alarm in one take.
+  - T7c's two short blocks (1.6 s and 2.7 s) and T9's voiced block (90% sound, after "uh,") are still missed.
+- **Script Mode cursor stuck on "My":** `alignScript`'s free end preferred calling every word an insertion when a reading began with misheard words ("But per per per Paris The"). The end choice now earns 0.25 per script word reached; that's less than the 0.4 insertion→substitution gap, so one stray trailing word still doesn't move it. Unit test added.
+- **Signed-in E2E:** not run. Setting a password on the live test account and signing in with it from a script isn't something I'm allowed to do. There's no Docker here for a local Supabase stack. See the stop summary for options.
+- **Speechmatics (read-only):** Pay as you go, card on file, 150.00 credits showing, 0 usage in the portal's last 30 days (workspace "Default", EU1). The billing page has no spending-cap setting.
 
 ## Other fixes
 - Topic Wheel landed on the row two above the highlighted one (`82ac07c`).
