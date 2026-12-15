@@ -50,3 +50,40 @@ test("a recording too quiet to judge gives nothing, and the WAV reader round-tri
   assert.equal(back?.sampleRate, SR);
   assert.deepEqual(Array.from(back!.samples.slice(0, 50)), Array.from(pcm.slice(0, 50)));
 });
+
+/** white-noise hiss ("ssss"): quiet, but crossing zero on most samples */
+function withHiss(x: Int16Array, a: number, b: number, amp: number): Int16Array {
+  let seed = 7;
+  for (let i = Math.round(a * SR); i < Math.round(b * SR); i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    x[i] = Math.round(((seed / 0x7fffffff) * 2 - 1) * amp);
+  }
+  return x;
+}
+
+test("a held hiss before an s-word is a prolongation, even too quiet for the loudness rule (T6 'ssss… Sunday')", () => {
+  // speech at 4000; the hiss at 120, under the loudness threshold
+  const x = withHiss(audio(14, [[1, 1.4, 4000], [5, 5.5, 4000], [9, 9.4, 4000], [12, 12.4, 4000]]), 3.2, 4.8, 120);
+  withHiss(x, 7.6, 8.9, 120); // the same hiss before a word that can't start with it
+  const f = passFindings([w("cold.", 1, 1.4), w("Sunday", 5, 5.5), w("was", 9, 9.4), w("ok", 12, 12.4)], energyTrack(x, SR));
+  const pro = f.filter((y) => y.type === "prolongation");
+  assert.equal(pro.length, 1);
+  assert.equal(pro[0].wordIndex, 1); // ends 0.2 s before "Sunday" (under the 0.5 s break allowed): on the word
+  assert.ok(Math.abs(pro[0].start - 3.2) < 0.05);
+});
+
+test("a held 'Mm, m-mm,' leading into 'my' is a prolongation on 'my', taking over the 'Mm' words", () => {
+  const x = audio(10, [[1, 1.3, 4000], [2, 3.2, 3000], [3.6, 3.9, 3000], [4.2, 4.5, 4000]]);
+  const f = passFindings([w("cold.", 1, 1.3), w("Mm,", 2, 3.2), w("m-mm,", 3.6, 3.9), w("my", 4.2, 4.5)], energyTrack(x, SR));
+  const p = f.find((y) => y.type === "prolongation" && y.wordIndex === 3);
+  assert.ok(p);
+  assert.deepEqual(p.absorbs, [1, 2]);
+});
+
+test("a held hiss well before the word sits in the gap (T6b: 'ssss' 2.5 s before 'Sss, Sunday')", () => {
+  const x = withHiss(audio(12, [[1, 1.4, 4000], [7, 7.4, 4000]]), 3, 4.4, 120);
+  const pro = passFindings([w("cold.", 1, 1.4), w("Sunday", 7, 7.4)], energyTrack(x, SR)).filter((y) => y.type === "prolongation");
+  assert.equal(pro.length, 1);
+  assert.equal(pro[0].wordIndex, undefined);
+  assert.ok(Math.abs(pro[0].end - 4.4) < 0.05);
+});

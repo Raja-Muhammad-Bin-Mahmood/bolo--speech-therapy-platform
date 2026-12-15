@@ -80,3 +80,14 @@ test("a word cut off and replaced is a restart, a cut-off sound is not", () => {
   assert.deepEqual(verbatimEvents(seq("I went to the-- actually we drove")).map((e) => e.type), ["revision"]);
   assert.deepEqual(verbatimEvents(seq("to g-- to go home")).map((e) => e.type), ["sound_repetition"]);
 });
+
+test("a restart sits where the abandoned phrase began (T8)", () => {
+  // back to the word the speaker repeats
+  const a = verbatimEvents(seq("Let's meet on Tues-- on Wednesday"));
+  assert.equal(a[0].target?.text, "on");
+  assert.equal(a[0].start, 1.8);
+  // else the start of the clause, stepping over an earlier try ("I wa- I went")
+  assert.equal(verbatimEvents(seq("instead. I went to the-- actually we drove")).find((e) => e.type === "revision")?.target?.text, "I");
+  const b = verbatimEvents(seq("instead. I wa- I went to the-- actually")).filter((e) => e.type === "revision");
+  assert.equal(b[0].start, 1.4); // the first "I"
+});

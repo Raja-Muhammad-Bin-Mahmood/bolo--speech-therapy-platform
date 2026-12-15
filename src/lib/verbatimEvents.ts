@@ -76,6 +76,13 @@ const startsLike = (frag: string, word: string) => {
   return w.length > f.length && (w.startsWith(f) || (f.length <= 2 && firstSound(f) === firstSound(w)));
 };
 
+/** Rule switches for the tuning script (scripts/tunePass.mjs); the app never changes them. */
+export const verbatimTuning = {
+  /** a cut-off word that is abandoned marks a restart from where its phrase began */
+  restartFromPhraseStart: true,
+};
+const PHRASE_END = /[.?!;:…]["')\]]*$/;
+
 export function verbatimEvents(wordsIn: readonly VWord[]): VerbatimEvent[] {
   const ws = [...wordsIn].filter((w) => norm(w.text) || /-/.test(w.text)).sort((a, b) => a.start - b.start);
   const out: VerbatimEvent[] = [];
@@ -122,11 +129,40 @@ export function verbatimEvents(wordsIn: readonly VWord[]): VerbatimEvent[] {
       const target = next && next.start - ws[j].end < 3 && startsLike(a, next.text) ? next : null;
       // abandoned and replaced ("Tues— on Wednesday", "the— actually"): a restart
       const abandoned = !target && j === i && (a.length >= 3 || COMMON_WORDS.has(a));
+      // A restart sits where the abandoned phrase began: the word the
+      // speaker goes back to ("on Tues— on Wednesday" → "on"), else the
+      // start of the clause ("I went to the— actually" → "I").
+      let from = i;
+      if (abandoned && verbatimTuning.restartFromPhraseStart) {
+        const after = ws[i + 1];
+        let back = -1;
+        if (after)
+          for (let k = i - 1; k >= Math.max(0, i - 4) && ws[i].start - ws[k].end < 6; k--) {
+            if (PHRASE_END.test(ws[k].text.trim())) break;
+            if (norm(ws[k].text) === norm(after.text)) {
+              back = k;
+              break;
+            }
+          }
+        if (back < 0) {
+          // up to 3 words back; an earlier cut-off is an earlier try at the
+          // same phrase and doesn't count ("I wa- I went to the—" → the first "I")
+          back = i;
+          let words = 0;
+          while (back > 0 && words < 3 && !PHRASE_END.test(ws[back - 1].text.trim()) && !FILLERS.has(norm(ws[back - 1].text)) && ws[back].start - ws[back - 1].end < 1.5) {
+            back--;
+            if (!/[-—]$/.test(ws[back].text.trim())) words++;
+          }
+          // an earlier try at the same phrase right before it: "I wa- | I went"
+          while (back >= 2 && /[-—]$/.test(ws[back - 1].text.trim()) && norm(ws[back - 2].text) === norm(ws[back].text) && ws[back].start - ws[back - 2].end < 1.5) back -= 2;
+        }
+        from = back;
+      }
       out.push({
         type: abandoned ? "revision" : "sound_repetition",
-        start: ws[i].start,
+        start: ws[from].start,
         end: target ? target.end : ws[j].end,
-        target,
+        target: from < i ? ws[from] : target,
         heard: ws.slice(i, target ? j + 2 : j + 1).map((w) => w.text).join(" "),
         kind: abandoned ? "restart" : "hyphenated",
       });

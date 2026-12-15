@@ -447,11 +447,19 @@ function partWordSources(tokens: readonly TokenLike[], shown: readonly MomentWor
  *  not a sound repetition. */
 function verbatimPassSources(words: readonly VWord[], findings: readonly PassFinding[]): MomentSource[] {
   const sorted = [...words].sort((a, b) => a.start - b.start);
-  const held = new Set(findings.filter((f) => f.replacesRepetition && f.wordIndex != null).map((f) => Math.round(sorted[f.wordIndex!].start * 1000)));
+  // the words a held sound takes over ("Mm," and "m-mm," in "Mm, m-mm, my")
+  const held = new Set(
+    findings
+      .filter((f) => f.replacesRepetition && f.wordIndex != null)
+      .flatMap((f) => f.absorbs ?? [f.wordIndex!])
+      .filter((k) => sorted[k])
+      .map((k) => Math.round(sorted[k].start * 1000))
+  );
   return verbatimEvents(words)
-    .filter((e) => !(e.type === "sound_repetition" && e.target && held.has(Math.round(e.target.start * 1000))))
+    .filter((e) => !((e.type === "sound_repetition" || e.type === "interjection") && e.target && held.has(Math.round(e.target.start * 1000))))
     .map((e) =>
-    e.target && e.type !== "revision"
+    // a restart sits on the word the abandoned phrase began with
+    e.target && (e.type !== "revision" || e.kind === "restart")
       ? { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end, wordStartMs: Math.round(e.target.start * 1000) }
       : { lane: "verbatimPass" as const, type: e.type, start: e.start, end: e.end }
     );

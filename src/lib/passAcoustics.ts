@@ -47,6 +47,8 @@ export interface EnergyTrack {
   threshold: number;
   /** false when the recording is too quiet to judge (speech barely above the floor) */
   usable: boolean;
+  /** zero crossings per sample in each frame: high for hiss ("ssss", "ffff") */
+  zcr?: Float32Array;
 }
 
 /** Sound = above the floor by this share of the way up to the speech level. */
@@ -65,26 +67,66 @@ export interface PassFinding {
   afterIndex?: number;
   /** a held word replaces the pass's own sound-repetition reading of it */
   replacesRepetition?: boolean;
+  /** indexes of the words whose own pass reading (a filler "Mm", a sound
+   *  repetition "m-mm") this held sound replaces */
+  absorbs?: number[];
   /** short human reason, shown in the marker's title */
   evidence: string;
 }
 
 export const FRAME_SEC = 0.02;
-export const PROLONG_MIN_SEC = 0.5;
-export const BLOCK_MIN_SEC = 3;
-export const BLOCK_MAX_SEC = 8;
-/** a block gap is "mostly silent": at most this share of frames has sound */
-export const BLOCK_MAX_ACTIVE = 0.35;
-/** a held word has one unbroken stretch of sound at least this long and
- *  covering at least HELD_MIN_SHARE of the word (T6 "Mm-mm,": 2.0 s of a
- *  2.9 s word; a real repetition breaks up: "b-b-brother" peaks at 0.4 s) */
-export const HELD_MIN_SEC = 0.6;
-export const HELD_MIN_SHARE = 0.5;
+
+/**
+ * The rules' thresholds. One object so the tuning script
+ * (scripts/tunePass.mjs, leave-one-out over the recordings) can try values;
+ * the app never changes them.
+ */
+export const passTuning = {
+  /** unbroken sound into a word, at least this long, is a prolongation */
+  prolongMinSec: 0.5,
+  /** the held sound may stop this long before the word's start (a soft
+   *  onset the transcriber times late: T6 "ssss… Sunday") */
+  prolongLeadGapSec: 0,
+  /** dips shorter than this inside the held sound don't break it */
+  prolongDipSec: 0,
+  /** a mostly silent mid-phrase gap at least this long is a block */
+  blockMinSec: 3,
+  blockMaxSec: 8,
+  /** a block gap is "mostly silent": at most this share of frames has sound */
+  blockMaxActive: 0.35,
+  /** a held word has one unbroken stretch of sound at least this long and
+   *  covering at least heldMinShare of the word (T6 "Mm-mm,": 2.0 s of a
+   *  2.9 s word; a real repetition breaks up: "b-b-brother" peaks at 0.4 s) */
+  heldMinSec: 0.6,
+  heldMinShare: 0.5,
+  /** a stammered spelling of a sound that can be held ("f-fish") with one
+   *  unbroken stretch at least this long is a prolongation, not a sound
+   *  repetition (Infinity: off; 1.2 s chosen by
+   *  scripts/tunePass.mjs, 2026-12-15) */
+  heldOnsetSec: 1.2,
+  /** a held sound ("Mm, m-mm,") followed within this many seconds by the
+   *  word it starts ("my") is a prolongation on that word (0: off) */
+  heldLeadInSec: 1.5,
+  /** a hissed lead-in ("ssss… Sunday"): at least this much hiss before a
+   *  word starting with s, z, f or th (Infinity: off). Too quiet for the
+   *  loudness rule above; a hiss crosses zero far more often than voice. */
+  hissMinSec: 1,
+  /** a frame is hiss when it crosses zero at least this often per sample … */
+  hissZcr: 0.3,
+  /** … and is this many times above the noise floor */
+  hissMinEnergy: 3,
+  /** breaks shorter than this between stretches of hiss don't end it */
+  hissGapSec: 0.5,
+};
 
 const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm", "uhm", "umm", "uhh"]);
 const PHRASE_END = /[.?!,;:…]["')\]]*$/;
 /** one continuant sound, repeated or stretched: "Mm-mm", "sss", "Ffff-ff" */
 const HELD_SPELLING = /^([mnslfvzh])\1*(?:-+\1+)*[.,!?…]*$/i;
+/** words a hiss can lead into */
+const HISS_ONSET = /^(s|z|f|th)/;
+/** a stammered spelling that starts with a sound that can be held: "f-fish", "s-s-sunday" */
+const HELD_ONSET_SPELLING = /^([mnslfvzh])[a-z']*(?:-+[a-z']*)+[.,!?…]*$/i;
 
 const norm = (t: string) => t.toLowerCase().replace(/[^a-z']/g, "");
 
@@ -93,14 +135,18 @@ export function energyTrack(samples: Int16Array | Float32Array, sampleRate: numb
   const n = Math.max(1, Math.round(frameSec * sampleRate));
   const frames = Math.floor(samples.length / n);
   const rms = new Float32Array(frames);
+  const zcr = new Float32Array(frames);
   const scale = samples instanceof Float32Array ? 32768 : 1;
   for (let f = 0; f < frames; f++) {
     let s = 0;
+    let z = 0;
     for (let j = f * n; j < (f + 1) * n; j++) {
       const v = samples[j] * scale;
       s += v * v;
+      if (j > f * n && v >= 0 !== samples[j - 1] >= 0) z++;
     }
     rms[f] = Math.sqrt(s / n);
+    zcr[f] = z / n;
   }
   const sorted = Array.from(rms).sort((a, b) => a - b);
   const q = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0);
@@ -108,7 +154,7 @@ export function energyTrack(samples: Int16Array | Float32Array, sampleRate: numb
   // Without word times, the loud end of the recording stands in for speech
   // (passFindings replaces it with the level inside the pass's words).
   const speech = q(0.9);
-  return { frameSec, rms, floor, threshold: floor + SOUND_SHARE * (speech - floor), usable: speech > 8 * Math.max(floor, 1) };
+  return { frameSec, rms, zcr, floor, threshold: floor + SOUND_SHARE * (speech - floor), usable: speech > 8 * Math.max(floor, 1) };
 }
 
 /** The speech level measured inside the words (75th-percentile frame):
@@ -170,13 +216,56 @@ export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack,
     const f1 = Math.floor(frame(w.start));
     if (f1 <= f0) continue;
 
-    // Prolongation: unbroken sound up to the word's start.
+    // Prolongation: unbroken sound up to the word's start (allowing a short
+    // quiet lead-in and short dips: passTuning).
+    let f = f1 - 1;
+    for (let lead = 0; f >= f0 && !loud(f) && lead < Math.round(passTuning.prolongLeadGapSec / fs); lead++) f--;
+    const runEnd = f;
     let run = 0;
-    for (let f = f1 - 1; f >= f0 && loud(f); f--) run++;
-    if (run * fs >= PROLONG_MIN_SEC) {
+    for (let quiet = 0; f >= f0; f--) {
+      if (loud(f)) {
+        run += quiet + 1;
+        quiet = 0;
+      } else if (++quiet > Math.round(passTuning.prolongDipSec / fs)) break;
+    }
+    // a hissed lead-in, too quiet for the loudness rule
+    if (!(run > 0 && run * fs >= passTuning.prolongMinSec) && Number.isFinite(passTuning.hissMinSec) && track.zcr && HISS_ONSET.test(norm(w.text))) {
+      const hiss = (fr: number) => fr >= 0 && fr < track.rms.length && track.zcr![fr] >= passTuning.hissZcr && track.rms[fr] >= passTuning.hissMinEnergy * Math.max(track.floor, 1);
+      // the latest stretch of hiss in the gap (short breaks allowed): right
+      // before the word it is on the word, else it sits in the gap
+      const maxGap = Math.round(passTuning.hissGapSec / fs);
+      let found: { first: number; last: number; total: number } | null = null;
+      for (let fr = f1 - 1; fr >= f0 && !found; ) {
+        while (fr >= f0 && !hiss(fr)) fr--;
+        if (fr < f0) break;
+        const last = fr;
+        let total = 0;
+        let first = fr;
+        for (let quiet = 0; fr >= f0; fr--) {
+          if (hiss(fr)) {
+            total++;
+            first = fr;
+            quiet = 0;
+          } else if (++quiet > maxGap) break;
+        }
+        if (total * fs >= passTuning.hissMinSec) found = { first, last, total };
+      }
+      if (found) {
+        const onWord = f1 - 1 - found.last <= maxGap;
+        out.push({
+          type: "prolongation",
+          start: found.first * fs - offsetSec,
+          end: onWord ? w.end : (found.last + 1) * fs - offsetSec,
+          wordIndex: onWord ? k : undefined,
+          evidence: `${(found.total * fs).toFixed(1)} s of held hiss ${onWord ? "into" : "before"} "${w.text}"`,
+        });
+        continue;
+      }
+    }
+    if (run > 0 && run * fs >= passTuning.prolongMinSec) {
       out.push({
         type: "prolongation",
-        start: w.start - run * fs,
+        start: w.start - (f1 - 1 - runEnd + run) * fs,
         end: w.end,
         wordIndex: k,
         evidence: `${(run * fs).toFixed(1)} s of unbroken sound into "${w.text}"`,
@@ -188,11 +277,11 @@ export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack,
     if (k === 0) continue;
     const prev = words[k - 1];
     const gap = w.start - prev.end;
-    if (gap < BLOCK_MIN_SEC || gap > BLOCK_MAX_SEC) continue;
+    if (gap < passTuning.blockMinSec || gap > passTuning.blockMaxSec) continue;
     if (PHRASE_END.test(prev.text.trim()) || FILLERS.has(norm(prev.text))) continue;
     let active = 0;
     for (let f = f0; f < f1; f++) if (loud(f)) active++;
-    if (active / (f1 - f0) > BLOCK_MAX_ACTIVE) continue;
+    if (active / (f1 - f0) > passTuning.blockMaxActive) continue;
     out.push({
       type: "block",
       start: prev.end,
@@ -202,10 +291,7 @@ export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack,
     });
   }
 
-  // Held words: one sound spelled out, with sound all the way through.
-  for (let k = 0; k < words.length; k++) {
-    const w = words[k];
-    if (w.end - w.start < HELD_MIN_SEC || !HELD_SPELLING.test(w.text.trim())) continue;
+  const longestRun = (w: PassWord) => {
     const a = Math.ceil(frame(w.start));
     const b = Math.floor(frame(w.end));
     let longest = 0;
@@ -213,8 +299,38 @@ export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack,
       run = loud(f) ? run + 1 : 0;
       longest = Math.max(longest, run);
     }
-    if (b > a && longest * fs >= HELD_MIN_SEC && longest / (b - a) >= HELD_MIN_SHARE)
-      out.push({ type: "prolongation", start: w.start, end: w.end, wordIndex: k, replacesRepetition: true, evidence: `"${w.text}" is one sound held for ${(w.end - w.start).toFixed(1)} s` });
+    return { sec: longest * fs, share: b > a ? longest / (b - a) : 0 };
+  };
+  const firstLetter = (t: string) => norm(t).charAt(0);
+
+  // Held words: one sound spelled out, with sound all the way through.
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    const text = w.text.trim();
+    if (HELD_SPELLING.test(text)) {
+      if (w.end - w.start < passTuning.heldMinSec) continue;
+      const r = longestRun(w);
+      if (r.sec < passTuning.heldMinSec || r.share < passTuning.heldMinShare) continue;
+      // the held sound leads into the word it starts: "Mm, m-mm, my" is a
+      // prolongation on "my" (the "m-mm" between is part of it)
+      let j = k;
+      while (j + 1 < words.length && HELD_SPELLING.test(words[j + 1].text.trim()) && firstLetter(words[j + 1].text) === firstLetter(text)) j++;
+      const next = words[j + 1];
+      if (passTuning.heldLeadInSec > 0 && next && next.start - words[j].end <= passTuning.heldLeadInSec && firstLetter(next.text) === firstLetter(text)) {
+        const absorbs = Array.from({ length: j - k + 1 }, (_, x) => k + x);
+        out.push({ type: "prolongation", start: w.start, end: next.end, wordIndex: j + 1, replacesRepetition: true, absorbs, evidence: `"${words.slice(k, j + 1).map((x) => x.text.trim()).join(" ")}" holds the first sound of "${next.text.trim()}" for ${r.sec.toFixed(1)} s` });
+        k = j;
+        continue;
+      }
+      out.push({ type: "prolongation", start: w.start, end: w.end, wordIndex: k, replacesRepetition: true, absorbs: [k], evidence: `"${w.text}" is one sound held for ${(w.end - w.start).toFixed(1)} s` });
+    } else if (HELD_ONSET_SPELLING.test(text)) {
+      // "f-fish" with 1.3 s of unbroken "fff": held, not repeated
+      const parts = text.toLowerCase().split(/-+/).map(norm).filter(Boolean);
+      if (parts.length < 2 || !parts.every((p) => p[0] === parts[parts.length - 1][0])) continue;
+      const r = longestRun(w);
+      if (r.sec >= passTuning.heldOnsetSec)
+        out.push({ type: "prolongation", start: w.start, end: w.end, wordIndex: k, replacesRepetition: true, absorbs: [k], evidence: `the first sound of "${parts[parts.length - 1]}" held for ${r.sec.toFixed(1)} s` });
+    }
   }
   return out.sort((x, y) => x.start - y.start);
 }
