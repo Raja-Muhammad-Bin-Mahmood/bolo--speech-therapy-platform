@@ -24,6 +24,7 @@ import { afterStopMoments, appMoments, countBy, evaluateLabels, liveMomentIds, n
 import { cleanScript, testScript } from "../src/lib/debug/testScripts";
 import { passTuning, wavSamples } from "../src/lib/passAcoustics";
 import { verbatimTuning } from "../src/lib/verbatimEvents";
+import { momentTuning } from "../src/lib/sessionMoments";
 import { alignScript, momentsOnScript, type SpokenWord } from "../src/lib/scriptAlign";
 import { scriptWordMatches } from "../src/lib/scriptWordMatch";
 
@@ -42,6 +43,7 @@ if (tune)
     const value = v === null ? Infinity : v; // JSON has no Infinity: null = off
     if (k in passTuning) (passTuning as Record<string, unknown>)[k] = value;
     else if (k in verbatimTuning) (verbatimTuning as Record<string, unknown>)[k] = value;
+    else if (k in momentTuning) (momentTuning as Record<string, unknown>)[k] = value;
     else throw new Error(`--tune: unknown setting ${k}`);
   }
 

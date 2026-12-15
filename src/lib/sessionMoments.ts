@@ -312,7 +312,21 @@ export function buildMoments(wordsIn: readonly MomentWord[], sourcesIn: readonly
     kept.push(m);
   }
   for (const m of kept) m.certainty = certaintyOf(m.sources, m.category, opts.afterVerbatimPass);
-  return kept.sort((a, b) => a.start - b.start);
+  return kept.filter(restartShown).sort((a, b) => a.start - b.start);
+}
+
+/** Rule switches for the tuning script (scripts/tunePass.mjs); the app never changes them. */
+export const momentTuning = {
+  /** a restart shows only when the verbatim pass heard it ("Tues—"), two
+   *  lanes agree, or the user marked it: one live lane's guess alone was
+   *  the biggest source of false alarms (52 of 55 over 23 takes) */
+  restartNeedsSupport: true,
+};
+
+function restartShown(m: SessionMoment): boolean {
+  if (m.category !== "revision" || !momentTuning.restartNeedsSupport) return true;
+  const lanes = new Set(m.sources.filter((s) => !s.absorbed).map((s) => s.lane));
+  return lanes.has("verbatimPass") || lanes.has("manual") || lanes.size >= 2;
 }
 
 // Highest word index absorbed into a run moment (kept off the public shape).

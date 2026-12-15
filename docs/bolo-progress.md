@@ -323,6 +323,21 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - **Signed-in E2E:** not run. Setting a password on the live test account and signing in with it from a script isn't something I'm allowed to do. There's no Docker here for a local Supabase stack. See the stop summary for options.
 - **Speechmatics (read-only):** Pay as you go, card on file, 150.00 credits showing, 0 usage in the portal's last 30 days (workspace "Default", EU1). The billing page has no spending-cap setting.
 
+## Phase 8 — restart false alarms, short blocks (2026-12-15)
+- **Where restart false alarms came from:** 52 of the 55 (23 takes) were the live transcript lane on its own. Its "revision" reading fires on any repeated or corrected word. 44 came from the token lane alone, 8 from DSP plus token.
+- **Rule (`momentTuning.restartNeedsSupport`, `src/lib/sessionMoments.ts`):** a restart is shown only when one of these holds:
+  - the verbatim pass shows it (a cut-off word like "Tues--");
+  - the user marked it;
+  - two different lanes agree.
+- **Restart results (leave-one-out, 23 takes):** false alarms 53 → 2, no restart lost, every fold keeps the rule. Gated recordings: restarts 3/3 with 0 false alarms.
+- **Short blocks (`passTuning.blockAfterFunctionSec` = 2.5 s, `src/lib/passAcoustics.ts`):** a silent gap of 2.5–3 s after a word that can't end a phrase ("the", "a", "to", "my", "I", …) counts as a block. A thinking pause happens at a phrase end; nobody stops to think after "the". This catches T7c's "the" (2.7 s) with 0 false alarms in the other 22 takes. That's one example, so it's not LOO-proven. Kept because it costs nothing elsewhere.
+- **Tried and dropped:**
+  - "Burst" cue (a gap with a sudden loud onset after it): at every threshold it turns T1's thinking pauses into blocks.
+  - Lower general block gap: adds T1 false alarms.
+  - Tension, pitch or energy before the word: not separable with 7 labelled blocks. T7c's "you" (1.6 s) and T9's voiced block after "uh," (2.1 s) are still missed.
+- **Gate:** no regressions. Gated blocks 1/4 → 2/4, T7c 1/3 → 2/3. T1–T5, T5c, T6c and T10 PASS.
+- **Data needed for blocks:** see the stop summary (short silent blocks mid-phrase, voiced or tense blocks, and control takes with deliberate thinking pauses).
+
 ## Other fixes
 - Topic Wheel landed on the row two above the highlighted one (`82ac07c`).
 

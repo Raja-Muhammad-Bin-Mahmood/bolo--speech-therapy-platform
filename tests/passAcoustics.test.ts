@@ -87,3 +87,10 @@ test("a held hiss well before the word sits in the gap (T6b: 'ssss' 2.5 s before
   assert.equal(pro[0].wordIndex, undefined);
   assert.ok(Math.abs(pro[0].end - 4.4) < 0.05);
 });
+
+test("a silent 2.5-3 s gap after a word a phrase can't end on ('the') is a block; after 'you' it is not", () => {
+  const x = audio(20, [[1, 1.3, 4000], [4, 4.4, 4000], [8, 8.3, 4000], [11, 11.4, 4000]]);
+  const words = [w("the", 1, 1.3), w("station.", 4, 4.4), w("you", 8, 8.3), w("tell", 11, 11.4)];
+  const blocks = passFindings(words, energyTrack(x, SR)).filter((y) => y.type === "block");
+  assert.deepEqual(blocks.map((b) => b.afterIndex), [0]);
+});

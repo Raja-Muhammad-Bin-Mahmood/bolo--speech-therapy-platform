@@ -117,7 +117,17 @@ export const passTuning = {
   hissMinEnergy: 3,
   /** breaks shorter than this between stretches of hiss don't end it */
   hissGapSec: 0.5,
+  /** a mostly silent gap this long after a word a phrase can't end on
+   *  ("the", "to", "my") is a block, even under blockMinSec (Infinity: off) */
+  blockAfterFunctionSec: 2.5,
+  /** a mostly silent gap this long that ends in a short burst right before
+   *  the word (a release of tension) is a block (Infinity: off; every value
+   *  tried turned thinking pauses in T1 into blocks, 2026-12-15) */
+  blockBurstGapSec: Infinity,
 };
+
+/** words a phrase doesn't end on */
+const NO_PHRASE_END = new Set(["the", "a", "an", "to", "of", "my", "your", "his", "her", "their", "our", "its", "in", "on", "at", "for", "with", "from", "and", "but", "or", "is", "was", "were", "are", "i", "we", "they"]);
 
 const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm", "uhm", "umm", "uhh"]);
 const PHRASE_END = /[.?!,;:…]["')\]]*$/;
@@ -277,11 +287,25 @@ export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack,
     if (k === 0) continue;
     const prev = words[k - 1];
     const gap = w.start - prev.end;
-    if (gap < passTuning.blockMinSec || gap > passTuning.blockMaxSec) continue;
+    if (gap > passTuning.blockMaxSec) continue;
     if (PHRASE_END.test(prev.text.trim()) || FILLERS.has(norm(prev.text))) continue;
     let active = 0;
     for (let f = f0; f < f1; f++) if (loud(f)) active++;
     if (active / (f1 - f0) > passTuning.blockMaxActive) continue;
+    if (gap < passTuning.blockMinSec) {
+      const afterFunction = NO_PHRASE_END.has(norm(prev.text)) && gap >= passTuning.blockAfterFunctionSec;
+      // a short burst (≤ 0.4 s of sound) in the last 0.6 s, silence before it
+      let burst = false;
+      if (gap >= passTuning.blockBurstGapSec) {
+        const tail = Math.round(0.6 / fs);
+        let inTail = 0;
+        let before = 0;
+        for (let f = Math.max(f0, f1 - tail); f < f1; f++) if (loud(f)) inTail++;
+        for (let f = f0; f < Math.max(f0, f1 - tail); f++) if (loud(f)) before++;
+        burst = inTail > 0 && inTail * fs <= 0.4 && before / Math.max(1, f1 - tail - f0) < 0.1;
+      }
+      if (!afterFunction && !burst) continue;
+    }
     out.push({
       type: "block",
       start: prev.end,
