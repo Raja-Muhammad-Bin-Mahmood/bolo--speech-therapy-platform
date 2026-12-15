@@ -6,6 +6,7 @@ Plan: `C:\Users\ahmad\Documents\claude-code-prompt-6.md` (phases 1–7). Test sc
 - **Phase 1: done** (2026-12-13). The Closer recording (e) is deferred by the user.
 - **Phase 2: done** (2026-12-13). Waiting for the user's go-ahead for Phase 3.
 - **Phase 4: done** (2026-12-15), Script Mode alignment. **Phase 5: done** (2026-12-15), the live transcript line and the Free Practice / Script Mode layouts. Details below. Waiting for the user's re-recordings (no VPN) and one Script Mode reading.
+- **Phase 6: done except the signed-in E2E run** (2026-12-15): T5–T10 in the regression set, review answers save, verbatim pass runs with status, E2E test. Waiting for `E2E_EMAIL` / `E2E_PASSWORD` in `.env.local` and a Rainy Day re-recording.
 - **Phase 3: in progress** (2026-12-13). Step 1 tooling done, the user is labelling; step 2 research written (`docs/detection-research.md`); Options 2/3 on hold (user, 2026-12-13): verbatim bake-off first (below). Waiting for the user's keys and "yes" to run it.
 
 ## Tools (Phase 1)
@@ -268,6 +269,37 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - Not done:
   - tap a marker in the LIVE line to replay or confirm it (the review screen already does this);
   - the UI Design Review plugin isn't installed (apple-hig-expert used instead).
+
+## Phase 6 — T5–T10, review answers, verbatim pass, E2E (2026-12-15)
+- **Money rule (user, 2026-12-15):** only free credit or free allowance; anything that could charge a card or go over a free limit → ask first. Report "free credit used", not dollars.
+  - ElevenLabs: free tier, can't go over (can_extend_character_limit false), 58 / 10,000 credits used, unchanged after the bake-off.
+  - Speechmatics: Pay as you go with a card on file → not called.
+  - AssemblyAI and Deepgram: plan not checked (not signed in in Chrome) → not called. The E2E test never reaches any provider.
+- **New recordings:** T5c, T6c, T7c, T8, T9, T10 (Free Practice, 2026-12-15T09-25-34 … 09-30-10) have answer keys and are in `recordings/regression.json`. Add more with `node scripts/regressRecordings.mjs --add <id>=<name> …`. T5c is marked invalid (slow network, transcripts 4.9 s late): it is gated on false alarms only. The Script Mode "The Rainy Day" reading was never saved.
+- **Review answers never saved (all 228 rows "suggested"):** the save path worked. The page never offered the answer:
+  - transcript markers were plain text;
+  - "That happened" / "Not right" sat about 2,500 px down, below the scores;
+  - review screens were open for 15–18 s.
+
+  Fix:
+  - review block moved above the scores;
+  - every transcript marker is a button (46 px hit area) that opens an answer row with "That happened" / "Not right" / "Undo";
+  - "Saving…" / "Saved to your account." under the row;
+  - every failure shown on screen (`role=alert`), including "this session's moments couldn't be saved".
+- **Verbatim pass never ran:** it waited for a "Find stammers" click inside the transcript card, and the remember box started unchecked.
+
+  Fix:
+  - a status card at the top of the review (asking / running / done / failed + Try again / declined / signed out);
+  - "Find stammers" remembers consent, so it is asked once;
+  - one request per session (`runVerbatimPass` dedupes in flight and reuses the saved result), so the audio is never sent twice.
+- **E2E** `npm run test:e2e` (`scripts/e2e/reviewFlow.mjs`):
+  - Playwright + installed Chrome; the fake mic plays the saved WAV into the real app;
+  - stand-in Speechmatics/Deepgram sockets replay the saved provider messages, moved to the fake mic's clock;
+  - verbatim-transcript answers with the saved ElevenLabs words; every other provider/edge call is blocked and fails the run.
+  - Cases: T4, T9 (Free Practice), T5 read in Script Mode (`?script=T5`), and the Rainy Day reading automatically once one exists.
+  - `--smoke`: a made-up local session, every database write rejected; checks that failures show on screen. 32/32 pass.
+  - Real run: needs `E2E_EMAIL` / `E2E_PASSWORD` for the test account in `.env.local`. It signs in, answers markers, reads the rows back, then deletes the test sessions' rows and signs out locally.
+- **Cleanup:** 3 automatic rows my debug review added to session-mxoi2glw deleted, and its test `review-answers.json` removed.
 
 ## Other fixes
 - Topic Wheel landed on the row two above the highlighted one (`82ac07c`).

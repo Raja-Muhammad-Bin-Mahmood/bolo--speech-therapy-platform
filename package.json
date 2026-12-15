@@ -16,7 +16,8 @@
     "find:candidates": "esbuild scripts/findStammerCandidates.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/bolo-tests/find-candidates.mjs --log-level=warning && node node_modules/.cache/bolo-tests/find-candidates.mjs",
     "measure:candidates": "esbuild scripts/measureCandidates.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/bolo-tests/measure-candidates.mjs --log-level=warning && node node_modules/.cache/bolo-tests/measure-candidates.mjs",
     "score:verbatim": "esbuild scripts/scoreVerbatim.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/bolo-tests/score-verbatim.mjs --log-level=warning && node node_modules/.cache/bolo-tests/score-verbatim.mjs",
-    "check:rec": "esbuild scripts/checkRecording.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/bolo-tests/check-recording.mjs --log-level=warning && node node_modules/.cache/bolo-tests/check-recording.mjs"
+    "check:rec": "esbuild scripts/checkRecording.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/bolo-tests/check-recording.mjs --log-level=warning && node node_modules/.cache/bolo-tests/check-recording.mjs",
+    "test:e2e": "node scripts/e2e/reviewFlow.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.16.0",
