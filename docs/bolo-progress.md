@@ -338,6 +338,46 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
 - **Gate:** no regressions. Gated blocks 1/4 → 2/4, T7c 1/3 → 2/3. T1–T5, T5c, T6c and T10 PASS.
 - **Data needed for blocks:** see the stop summary (short silent blocks mid-phrase, voiced or tense blocks, and control takes with deliberate thinking pauses).
 
+## Phase 9 — Closer realism (2026-12-15)
+- **Mocked call test:** `npm run test:e2e:closer -- [--label x] [--intensity patient|realistic|tough] [--patient on|off]` (`scripts/e2e/closerFlow.mjs`).
+  - Chrome's fake mic plays T10 ("my name is Sam, I work at a bakery"); Speechmatics and Deepgram are the saved-message stand-ins (shared with reviewFlow in `scripts/e2e/standIns.mjs`).
+  - Gemini Live is a scripted stand-in socket: audio chunks, output transcription in pieces, generationComplete, then turnComplete. It ends the caller's turn after the silence the app asked for and sends `interrupted` on barge-in.
+  - No paid call, no account. Screenshots go to `design-snapshots/e2e/closer-*.png`.
+- **Before** (same recording):
+  - the caller spoke first;
+  - your side came out as 25 lines, 23 of them one word or a lone "." (every Speechmatics final became its own line);
+  - customer lines kept only their last transcription piece ("email.");
+  - with 900 ms end-of-speech silence the customer cut in twice during the 2 s block after "uh,".
+- **After (realistic, patient listener on):**
+  - the customer answers first ("Hello? Who is this?");
+  - your side is 3 lines, each one turn as sentences, 0 fragments;
+  - no cut-ins during blocks;
+  - "I'm done" ends your turn at once;
+  - after 14 s of quiet: "HELLO?? I can't hear you."
+- **Tough, patient off:** 800 ms silence, the customer cuts in twice, and the quiet note comes after 6 s.
+- **What changed:**
+  - `src/data/closerPersonas.ts` (versioned `PERSONA_FILE_VERSION`): a backstory and hidden objection for every catalog persona; attitudes (friendly / neutral / cranky / confident / condescending); intensities (patient / realistic / tough) with their attitude mix and silence reaction. Persona labels stay in the shared catalog, so the deployed closer-report still decodes calls, and nothing was redeployed.
+  - Prompt: English only, the customer speaks first, call notes in [brackets] are never read aloud, technical trouble is not acted out, and the customer never comments on how the caller talks.
+  - `useGeminiLive`:
+    - greeting sent as a call note once setup completes;
+    - end-of-speech silence set per call: patient listener 2000 ms, otherwise 1600/1100/800 by intensity;
+    - the client fallback waits silence + 600 ms and sends the documented `audioStreamEnd` (turnComplete only if the model still hasn't started 1.5 s later);
+    - the forced turnComplete on every finished input segment was removed (it handed the turn over mid-block);
+    - output and input transcription are merged as deltas (`src/lib/closerTurns.ts`);
+    - reply timing (caller's turn end → first audio → generationComplete → playback drained) is logged as `gemini.latency` and shown under `?debug=1`.
+  - `useCloserCall`:
+    - Speechmatics is the one source for your lines: one line per turn, closed when the customer starts;
+    - a late final goes to the line whose time window it falls in;
+    - Gemini's transcription of you is used only when Speechmatics gave nothing for that turn;
+    - silence notes come from the intensity (realistic 10 s, tough 6 s, +4 s with patient listener on; never on patient);
+    - "no sound from your microphone" is a technical status line, and the customer is not told.
+  - UI: intensity picker and patient-listener switch before the call, "I'm done — your turn" during it. Colour diff: none.
+- **Not verified against the real service** (no paid call made):
+  - whether 3.1 Flash Live honours a 2000 ms silenceDurationMs;
+  - how its transcription pieces arrive (the merge handles deltas and resends);
+  - real latencies.
+  - Google's docs now call `gemini-3.1-flash-live-preview` a legacy preview, and `speechConfig.languageCode` is documented only for newer Live models, so English is set in the prompt and the opening rather than with a language code.
+
 ## Other fixes
 - Topic Wheel landed on the row two above the highlighted one (`82ac07c`).
 

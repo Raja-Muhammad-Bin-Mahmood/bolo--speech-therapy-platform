@@ -1,6 +1,11 @@
 import { Link, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { PhoneCall, ChevronRight, ChevronLeft, Package, BarChart3 } from "lucide-react";
+import { PhoneCall, ChevronRight, ChevronLeft, Package, BarChart3, Check } from "lucide-react";
+import { Button } from "../components/ui/Button";
+import { Pill } from "../components/ui/Pill";
+import { glassClasses } from "../components/ui/GlassPanel";
+import { cx, focusRing } from "../components/ui/cx";
+import { INTENSITIES, type Intensity } from "../data/closerPersonas";
 import Navbar from "../components/Navbar";
 import LiquidBackground from "../components/LiquidBackground";
 import ProductRoulette from "../components/ProductRoulette";
@@ -68,13 +73,17 @@ export default function CloserMode() {
                   </p>
                 </div>
 
-                <button
-                  onClick={call.beginRoulette}
-                  className="group mt-8 flex items-center gap-2 bg-primary hover:bg-primary-hover text-white font-heading font-semibold px-10 py-4 rounded-full text-lg transition-all duration-200 active:scale-[0.97] neon-glow cursor-pointer"
-                >
-                  START CALL
-                  <ChevronRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-                </button>
+                <CallSettings
+                  intensity={call.intensity}
+                  onIntensity={call.setIntensity}
+                  patient={call.patientListener}
+                  onPatient={call.setPatientListener}
+                />
+
+                <Button variant="primary" size="lg" onClick={call.beginRoulette} className="group mt-8">
+                  Start call
+                  <ChevronRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" aria-hidden="true" />
+                </Button>
 
                 <div className="mt-8 flex flex-wrap justify-center gap-2 max-w-md">
                   {["Random product", "Realistic AI customer", "2-minute cap", "Full sales report"].map((f) => (
@@ -123,6 +132,9 @@ export default function CloserMode() {
                   sttNote={call.sttNote}
                   liveStatus={call.liveStatus}
                   onEnd={call.endCallByUser}
+                  onDone={call.finishMyTurn}
+                  techNote={call.techNote}
+                  lastLatency={call.lastLatency}
                 />
               )}
 
@@ -179,6 +191,75 @@ export default function CloserMode() {
           </AnimatePresence>
         </main>
       </div>
+    </div>
+  );
+}
+
+const INTENSITY_ORDER: Intensity[] = ["patient", "realistic", "tough"];
+
+/** Before the call: how hard the customer is, and whether they wait through
+ *  pauses. Both are remembered on this device. */
+function CallSettings({
+  intensity,
+  onIntensity,
+  patient,
+  onPatient,
+}: {
+  intensity: Intensity;
+  onIntensity: (v: Intensity) => void;
+  patient: boolean;
+  onPatient: (v: boolean) => void;
+}) {
+  return (
+    <div className="mt-8 w-full max-w-md flex flex-col gap-3">
+      <div role="radiogroup" aria-label="Customer intensity" className="grid grid-cols-3 gap-2">
+        {INTENSITY_ORDER.map((k) => {
+          const on = k === intensity;
+          return (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => onIntensity(k)}
+              className={cx(
+                glassClasses(on ? "strong" : "regular", "card"),
+                "min-h-11 px-3 py-3 flex flex-col items-start gap-1 text-left cursor-pointer",
+                focusRing
+              )}
+            >
+              <span className="text-sm font-medium text-white">{INTENSITIES[k].label}</span>
+              <span className="text-caption text-soft-gray/60">{INTENSITIES[k].hint}</span>
+              {on && (
+                <Pill tone="selected" icon={<Check className="w-3 h-3" aria-hidden="true" />} className="mt-auto">
+                  Selected
+                </Pill>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={patient}
+        onClick={() => onPatient(!patient)}
+        className={cx(
+          glassClasses("regular", "card"),
+          "min-h-11 px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer",
+          focusRing
+        )}
+      >
+        <span className="flex flex-col">
+          <span className="text-sm text-white">Patient listener</span>
+          <span className="text-caption text-soft-gray/60">
+            The customer waits through pauses and blocks. Press “I’m done” to hand over sooner.
+          </span>
+        </span>
+        <Pill tone={patient ? "selected" : "neutral"} icon={patient ? <Check className="w-3 h-3" aria-hidden="true" /> : null}>
+          {patient ? "On" : "Off"}
+        </Pill>
+      </button>
     </div>
   );
 }

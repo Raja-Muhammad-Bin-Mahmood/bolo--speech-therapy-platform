@@ -10,6 +10,7 @@ import { callProviderFunction } from "../lib/providerAccess";
 import * as rec from "../lib/debug/recorder";
 import { AudioQueue, float32ToInt16, int16ToBase64 } from "../lib/closerAudio";
 import { createVoiceActivity } from "../lib/voiceActivity";
+import { mergePiece } from "../lib/closerTurns";
 
 /**
  * Gemini Live customer — a REAL audio-to-audio session.
@@ -88,12 +89,30 @@ const LIVE_AUDIO_CHUNK_SAMPLES = 640;
  */
 const USER_TURN_COMMIT_MS = 1600;
 
-/**
- * Silence window (ms) that must elapse after the user's speech for the
- * client-side turn-end fallback to fire. Longer than the server's own
- * `silenceDurationMs` (900) so it only acts when the server VAD is stuck.
- */
-const TURN_END_SILENCE_MS = 1500;
+
+/** Server end-of-speech silence when the caller sets none (ms). */
+const DEFAULT_SILENCE_MS = 900;
+
+export interface LiveStartOptions {
+  /** Silence the server waits for before ending the caller's turn (ms).
+   *  The client fallback waits this + 600 ms. A patient listener uses a long
+   *  one so a block or pause doesn't hand the turn over. */
+  silenceDurationMs?: number;
+  /** The customer answers the phone first (sent once, on the first connect). */
+  greet?: boolean;
+}
+
+/** Timing of one customer reply, all in ms from the end of the caller's turn. */
+export interface ReplyLatency {
+  /** first customer audio arrived */
+  firstAudioMs: number | null;
+  /** generationComplete: the model finished generating */
+  generationMs: number | null;
+  /** the last of the audio finished playing */
+  audioDoneMs: number | null;
+  /** what ended the caller's turn */
+  endedBy: "speech-end" | "done-button" | "note";
+}
 
 /**
  * How much of the user's speech must have finished before the silence timer
@@ -134,8 +153,9 @@ export interface LiveHistoryLine {
 
 export interface LiveHandlers {
   onOpen: () => void;
-  /** Streaming text of the customer's current reply (may arrive in parts). */
-  onAiText: (text: string) => void;
+  /** One piece of the customer's current reply (output transcription; a
+   *  delta, occasionally a resend of the text so far — see mergePiece). */
+  onAiText: (piece: string) => void;
   /** The customer finished their reply. */
   onTurnComplete: () => void;
   /** Server told us the user interrupted the model. */
@@ -159,6 +179,8 @@ export interface LiveHandlers {
   onClose: () => void;
   /** Snapshot of the conversation so far (for context re-hydration on reconnect). */
   getHistory?: () => LiveHistoryLine[];
+  /** A customer reply finished playing (latency of that reply). */
+  onLatency?: (l: ReplyLatency) => void;
 }
 
 /** Whitespace-normalise (for fuzzy duplicate detection between event channels). */
@@ -197,6 +219,35 @@ export function useGeminiLive() {
 
   // ── Connection bookkeeping ────────────────────────────────────────────
   const connectCountRef = useRef(0);
+  const optionsRef = useRef<LiveStartOptions>({});
+  const turnEndSilenceMs = () => (optionsRef.current.silenceDurationMs ?? DEFAULT_SILENCE_MS) + 600;
+
+  // ── Reply latency (caller's turn end → first audio → generated → played) ─
+  const latencyRef = useRef<{
+    turnEndAt: number;
+    endedBy: ReplyLatency["endedBy"];
+    firstAudioAt: number | null;
+    generatedAt: number | null;
+  } | null>(null);
+  const lastLatencyRef = useRef<ReplyLatency | null>(null);
+  const markTurnEnd = useCallback((endedBy: ReplyLatency["endedBy"], at = Date.now()) => {
+    latencyRef.current = { turnEndAt: at, endedBy, firstAudioAt: null, generatedAt: null };
+  }, []);
+  const finishLatency = useCallback(() => {
+    const l = latencyRef.current;
+    if (!l || l.firstAudioAt == null) return;
+    const done = Date.now();
+    const out: ReplyLatency = {
+      firstAudioMs: l.firstAudioAt - l.turnEndAt,
+      generationMs: l.generatedAt != null ? l.generatedAt - l.turnEndAt : null,
+      audioDoneMs: done - l.turnEndAt,
+      endedBy: l.endedBy,
+    };
+    latencyRef.current = null;
+    lastLatencyRef.current = out;
+    rec.log("gemini.latency", { ...out });
+    handlersRef.current?.onLatency?.(out);
+  }, []);
 
   // Stable handle to the latest sendPcm (exposed to the dev test bridge).
   const sendPcmRef = useRef<((f32: Float32Array) => void) | null>(null);
@@ -231,9 +282,32 @@ export function useGeminiLive() {
     }
   }, []);
 
+  /** Model activity since the caller's turn ended (any audio/text/turn event). */
+  const modelActiveAtRef = useRef(0);
+
+  /**
+   * End the caller's turn now. Documented "hybrid VAD" signal: with
+   * automatic activity detection on, `audioStreamEnd` makes the server
+   * finalize the turn immediately. If the model still hasn't started 1.5 s
+   * later (the multi-turn stall seen on 3.1 Flash Live), fall back to an
+   * explicit turnComplete.
+   */
+  const sendAudioStreamEnd = useCallback(() => {
+    const at = Date.now();
+    try {
+      rec.log("gemini.audio-stream-end");
+      (sessionRef.current as any)?.sendRealtimeInput?.({ audioStreamEnd: true });
+    } catch {
+      // best-effort
+    }
+    window.setTimeout(() => {
+      if (modelActiveAtRef.current < at && statusRef.current === "live") sendTurnComplete();
+    }, 1500);
+  }, [sendTurnComplete]);
+
   /**
    * Client-side turn-end fallback. Armed the moment the user's speech starts
-   * (per the dedicated turn VAD) and fires after TURN_END_SILENCE_MS of quiet
+   * (per the dedicated turn VAD) and fires after the patience window (server silence + 600 ms) of quiet
    * — unless a server `inputTranscription.finished` (or model activity)
    * already ended the turn. This un-sticks conversations where the server
    * both fails to commit VAD end-of-speech AND misses its own
@@ -247,14 +321,15 @@ export function useGeminiLive() {
       // Only fire if the user actually spoke for a meaningful amount and has
       // been silent since — never in the middle of speech.
       if (spokeMsRef.current < TURN_END_SPOKE_MIN_MS) return;
-      if (now - lastSpeechAtRef.current < TURN_END_SILENCE_MS - 100) return;
+      if (now - lastSpeechAtRef.current < turnEndSilenceMs() - 100) return;
       // Clear the accumulator so this doesn't re-arm on every quiet frame and
-      // spam turnComplete while the server is fully stuck. The next spoken
+      // spam the signal while the server is fully stuck. The next spoken
       // prompt re-arms it naturally.
       spokeMsRef.current = 0;
-      sendTurnComplete();
-    }, TURN_END_SILENCE_MS);
-  }, [sendTurnComplete]);
+      if (!latencyRef.current) markTurnEnd("speech-end", lastSpeechAtRef.current);
+      sendAudioStreamEnd();
+    }, turnEndSilenceMs());
+  }, [sendAudioStreamEnd, markTurnEnd]);
 
   /** Cancel the client-side turn-end fallback (new speech / model activity). */
   const cancelTurnEndFallback = useCallback(() => {
@@ -282,12 +357,17 @@ export function useGeminiLive() {
         // Still speaking — extend the spoken window and slide the last-speech mark.
         spokeMsRef.current += now - lastSpeechAtRef.current;
         lastSpeechAtRef.current = now;
+      } else if (prev && !turnVadRef.current.isSpeaking() && spokeMsRef.current >= TURN_END_SPOKE_MIN_MS) {
+        // Speech just stopped — a candidate end of the caller's turn (latency
+        // is measured from here if the customer then replies).
+        markTurnEnd("speech-end", lastSpeechAtRef.current);
+        if (turnEndTimerRef.current === null) armTurnEndFallback();
       } else if (!turnVadRef.current.isSpeaking() && spokeMsRef.current >= TURN_END_SPOKE_MIN_MS) {
         // Speech just ended (or is in a natural pause) — arm the fallback once.
         if (turnEndTimerRef.current === null) armTurnEndFallback();
       }
     },
-    [armTurnEndFallback, cancelTurnEndFallback]
+    [armTurnEndFallback, cancelTurnEndFallback, markTurnEnd]
   );
 
   // ── User-turn aggregation state machine ───────────────────────────────
@@ -299,20 +379,8 @@ export function useGeminiLive() {
    * fuzzy duplicate protection in case the server re-sends cumulative text.
    */
   const appendUserSegment = useCallback((seg: string) => {
-    const b = normText(seg);
-    if (!b) return;
-    const a = userTurnTextRef.current;
-    if (!a) {
-      userTurnTextRef.current = b;
-      return;
-    }
-    if (b.startsWith(a)) {
-      // Server re-sent the cumulative text for the segment — keep the new copy.
-      userTurnTextRef.current = b;
-      return;
-    }
-    if (a.endsWith(b)) return; // duplicate tail
-    userTurnTextRef.current = `${a} ${b}`;
+    if (!normText(seg)) return;
+    userTurnTextRef.current = normText(mergePiece(userTurnTextRef.current, seg));
   }, []);
 
   /**
@@ -352,6 +420,9 @@ export function useGeminiLive() {
       rec.providerMessage("gemini", msg);
       const sc = (msg as { serverContent?: any })?.serverContent;
       if (!sc) return;
+      if (sc.modelTurn || sc.outputTranscription || sc.turnComplete || sc.generationComplete) {
+        modelActiveAtRef.current = Date.now();
+      }
 
       if (sc.interrupted) {
         // User started speaking over the customer — stop playback NOW and
@@ -376,37 +447,40 @@ export function useGeminiLive() {
             queueRef.current.setOnDrain(() => {
               rec.log("gemini.playback-drained");
               playingRef.current = false;
+              finishLatency();
             });
           }
+          if (latencyRef.current && latencyRef.current.firstAudioAt == null) latencyRef.current.firstAudioAt = Date.now();
           if (!playingRef.current) rec.log("gemini.playback-start");
           playingRef.current = true;
           queueRef.current.enqueue(p.inlineData.data);
         }
       }
-      if (text) {
+      if (text || parts.length > 0) {
         // The model started its reply → the user's turn is over → commit
-        // the accumulated text as exactly ONE user message.
+        // the accumulated text as exactly ONE user message. With AUDIO
+        // output, text parts aren't the spoken words (that is the output
+        // transcription below), so they are not shown.
         commitUserTurn();
-        handlersRef.current?.onAiText(text);
       }
+      if (sc.generationComplete && latencyRef.current) latencyRef.current.generatedAt = Date.now();
 
       // Streaming transcriptions (independent of the model turn).
       if (sc.inputTranscription?.text) {
         if (sc.inputTranscription.finished) {
           // Server-side VAD finalised this segment — merge into the turn
           // buffer. NOT committed yet: the user may keep talking.
+          // Not forced to end here: a segment can end inside a long pause
+          // or block, and the caller may go on (the patience window and the
+          // "I'm done" button decide).
           appendUserSegment(sc.inputTranscription.text);
           armUserCommitTimer();
-          // Explicitly end the turn server-side. The server VAD is the
-          // authority, but on some model/config combos it fails to commit
-          // end-of-speech for turns after the first — this un-sticks it so
-          // the model always generates its reply. Harmless no-op otherwise.
-          sendTurnComplete();
-          cancelTurnEndFallback();
         } else {
-          // Interim within an ongoing turn — live partial bubble only.
+          // Pieces of the caller's speech (deltas, per the Live API) —
+          // gathered into the turn, shown as the live partial.
           cancelUserCommitTimer();
-          handlersRef.current?.onUserTranscript(sc.inputTranscription.text);
+          appendUserSegment(sc.inputTranscription.text);
+          handlersRef.current?.onUserTranscript(userTurnTextRef.current);
         }
       }
       if (sc.interimInputTranscription?.text) {
@@ -433,8 +507,8 @@ export function useGeminiLive() {
       appendUserSegment,
       armUserCommitTimer,
       commitUserTurn,
-      sendTurnComplete,
       cancelTurnEndFallback,
+      finishLatency,
     ]
   );
 
@@ -497,7 +571,7 @@ export function useGeminiLive() {
                 startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
                 endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
                 prefixPaddingMs: 300,
-                silenceDurationMs: 900,
+                silenceDurationMs: optionsRef.current.silenceDurationMs ?? DEFAULT_SILENCE_MS,
               },
               // Documented default for barge-in: user speech interrupts the
               // model's response immediately. Set explicitly for clarity.
@@ -551,6 +625,19 @@ export function useGeminiLive() {
             // Best-effort — the live call continues either way.
           }
         }
+        // 4. First connect: the customer answers the phone. Sent as a call
+        //    note (see the prompt's CALL NOTES) once setup is complete.
+        if (connectCountRef.current === 0 && optionsRef.current.greet) {
+          try {
+            rec.log("gemini.greet");
+            (sessionRef.current as any).sendClientContent?.({
+              turns: [{ role: "user", parts: [{ text: "[The phone rings and you pick up. Answer it.]" }] }],
+              turnComplete: true,
+            });
+          } catch {
+            // best-effort
+          }
+        }
         connectCountRef.current += 1;
       } catch (err: any) {
         const m = String(err?.message || err);
@@ -563,8 +650,10 @@ export function useGeminiLive() {
   );
 
   const start = useCallback(
-    async (systemInstruction: string, handlers: LiveHandlers) => {
+    async (systemInstruction: string, handlers: LiveHandlers, options: LiveStartOptions = {}) => {
       handlersRef.current = handlers;
+      optionsRef.current = options;
+      connectCountRef.current = 0;
       setError(null);
       // Hard guard: a Closer call must ALWAYS carry the customer system
       // instruction. Refuse to connect rather than let Gemini improvise a
@@ -635,6 +724,30 @@ export function useGeminiLive() {
     sendPcmRef.current = sendPcm;
   }, [sendPcm]);
 
+  /** The caller pressed "I'm done": end their turn now. */
+  const endUserTurn = useCallback(() => {
+    if (statusRef.current !== "live") return;
+    cancelTurnEndFallback();
+    spokeMsRef.current = 0;
+    markTurnEnd("done-button");
+    sendAudioStreamEnd();
+  }, [cancelTurnEndFallback, markTurnEnd, sendAudioStreamEnd]);
+
+  /** A call note for the customer, e.g. "[the caller has been quiet for 6 seconds]". */
+  const sendNote = useCallback((text: string) => {
+    if (statusRef.current !== "live") return;
+    try {
+      rec.log("gemini.note", { text });
+      markTurnEnd("note");
+      (sessionRef.current as any)?.sendClientContent?.({
+        turns: [{ role: "user", parts: [{ text }] }],
+        turnComplete: true,
+      });
+    } catch {
+      // best-effort
+    }
+  }, [markTurnEnd]);
+
   const close = useCallback(() => {
     try {
       (sessionRef.current as any)?.close();
@@ -652,6 +765,7 @@ export function useGeminiLive() {
     lastSpeechAtRef.current = 0;
     spokeMsRef.current = 0;
     userTurnTextRef.current = "";
+    latencyRef.current = null;
     setLiveStatus("closed");
   }, [cancelUserCommitTimer, cancelTurnEndFallback]);
 
@@ -690,6 +804,7 @@ export function useGeminiLive() {
       resetFlushCount: () => {
         flushCountRef.current = 0;
       },
+      lastLatency: () => lastLatencyRef.current,
     };
     (window as any).__boloLive = bridge;
     return () => {
@@ -699,5 +814,5 @@ export function useGeminiLive() {
 
   useEffect(() => () => close(), [close]);
 
-  return { status, error, start, reconnect, sendPcm, close };
+  return { status, error, start, reconnect, sendPcm, close, endUserTurn, sendNote };
 }

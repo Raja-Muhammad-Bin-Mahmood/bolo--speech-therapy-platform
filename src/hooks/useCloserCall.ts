@@ -11,7 +11,15 @@ import { useSessionAnalysis } from "./useSessionAnalysis";
 import { useSessionDisfluencies } from "./useSessionDisfluencies";
 import { useEventEngine } from "./useEventEngine";
 import { usePaceEngine } from "./usePaceEngine";
-import { useGeminiLive } from "./useGeminiLive";
+import { useGeminiLive, type ReplyLatency } from "./useGeminiLive";
+import { appendWords, mergePiece, tidyTurn } from "../lib/closerTurns";
+import {
+  DEFAULT_INTENSITY,
+  INTENSITIES,
+  isIntensity,
+  pickAttitude,
+  type Intensity,
+} from "../data/closerPersonas";
 import { pickMood, pickName, pickPersona } from "../data/closerCatalog";
 import { playHangupTone } from "../lib/closerAudio";
 import { buildCustomerSystemPrompt } from "../lib/closerPrompts";
@@ -72,6 +80,35 @@ const FINAL_HANGUP_RE =
  */
 const SOFT_HANGUP_RE =
   /(got to go|gotta go|have to go|need to leave|i'?m (going|leaving)|don'?t call me|really busy|in the middle of something|not interested|not for me|send me an email|email me)/i;
+
+const INTENSITY_KEY = "bolo.closer.intensity";
+const PATIENT_KEY = "bolo.closer.patient";
+
+function readIntensity(): Intensity {
+  try {
+    const v = localStorage.getItem(INTENSITY_KEY);
+    return isIntensity(v) ? v : DEFAULT_INTENSITY;
+  } catch {
+    return DEFAULT_INTENSITY;
+  }
+}
+function readPatient(): boolean {
+  try {
+    return localStorage.getItem(PATIENT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/** Server end-of-speech silence (ms): how long a pause may last before the
+ *  caller's turn is over. A patient listener waits through blocks. */
+export function turnSilenceMs(intensity: Intensity, patient: boolean): number {
+  if (patient) return 2000;
+  return intensity === "patient" ? 1600 : intensity === "realistic" ? 1100 : 800;
+}
+
+/** Mic chunk RMS above which the caller counts as making sound. */
+const VOICE_RMS = 0.02;
 
 /**
  * The whole Closer Mode state machine: roulette → ringing → live call →
@@ -151,6 +188,31 @@ export function useCloserCall() {
   const [report, setReport] = useState<SalesReport | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [intensity, setIntensityState] = useState<Intensity>(readIntensity);
+  const [patientListener, setPatientState] = useState<boolean>(readPatient);
+  /** Technical status (never acted out by the customer). */
+  const [techNote, setTechNote] = useState<"mic-silent" | null>(null);
+  const [lastLatency, setLastLatency] = useState<ReplyLatency | null>(null);
+  const intensityRef = useRef(intensity);
+  intensityRef.current = intensity;
+  const patientRef = useRef(patientListener);
+  patientRef.current = patientListener;
+  const setIntensity = useCallback((v: Intensity) => {
+    setIntensityState(v);
+    try {
+      localStorage.setItem(INTENSITY_KEY, v);
+    } catch {
+      /* private mode */
+    }
+  }, []);
+  const setPatientListener = useCallback((v: boolean) => {
+    setPatientState(v);
+    try {
+      localStorage.setItem(PATIENT_KEY, v ? "1" : "0");
+    } catch {
+      /* private mode */
+    }
+  }, []);
   useRecTap("closer.transcript", transcript, (_l, i) => String(i));
 
   // ── Refs (escape hatch for callbacks/timers) ──────────────────────────
@@ -172,6 +234,25 @@ export function useCloserCall() {
   const softHangupCountRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
+  // One user turn = everything the caller says between two customer turns.
+  // Speechmatics finals are the single source; Gemini's own transcription of
+  // the caller is used only when Speechmatics gave nothing for that turn.
+  const userTurnRef = useRef("");
+  const userTurnAtRef = useRef<number | null>(null);
+  const geminiUserTurnRef = useRef("");
+  /** Session time (s) where the current user turn's window starts (the end
+   *  of the previous one). */
+  const turnBoundaryRef = useRef<number | null>(null);
+  /** Committed user lines and their time windows: a late Speechmatics final
+   *  goes to the line whose window it starts in, replacing a Gemini fallback. */
+  const userLineWindowsRef = useRef<{ idx: number; from: number; to: number; smText: string }[]>([]);
+  // Silence / mic health
+  const lastChunkAtRef = useRef(0);
+  const lastVoiceAtRef = useRef(0);
+  const lastSoundAtRef = useRef(0);
+  const customerDoneAtRef = useRef(0);
+  const nudgedRef = useRef(false);
+  const silenceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Hidden pipeline refs — captured at call end BEFORE the reconciler clears.
   const finalTokensRef = useRef<TranscriptToken[]>([]);
@@ -229,34 +310,77 @@ export function useCloserCall() {
     micActiveRef.current = mic.isActive;
   }, [mic.isActive]);
 
-  // ── Speechmatics finals → user transcript lines ─────────────────────
+  /** Show the caller's turn so far (finals + the trailing partial). */
+  const showUserPartial = useCallback((extra = "") => {
+    const t = tidyTurn(appendWords(userTurnRef.current, extra)).replace(/\.$/, "");
+    userPartialRef.current = t;
+    setUserPartial(t);
+  }, []);
+
+  /** Close the caller's turn: ONE transcript line, as a proper sentence. */
+  const commitUserTurn = useCallback(() => {
+    const smText = userTurnRef.current;
+    const text = tidyTurn(smText) || tidyTurn(geminiUserTurnRef.current);
+    const at = userTurnAtRef.current;
+    const from = turnBoundaryRef.current ?? 0;
+    const to = mic.getStreamTime() ?? from;
+    userTurnRef.current = "";
+    geminiUserTurnRef.current = "";
+    userTurnAtRef.current = null;
+    turnBoundaryRef.current = to;
+    userPartialRef.current = "";
+    setUserPartial("");
+    if (!text || phaseRef.current !== "live") return;
+    if (normCompare(text, lastUserTextRef.current)) return;
+    lastUserTextRef.current = text;
+    const line: TranscriptLine = { role: "user", text, atSec: Math.round(at ?? elapsedRef.current) };
+    userLineWindowsRef.current.push({ idx: transcriptRef.current.length, from, to, smText });
+    transcriptRef.current = [...transcriptRef.current, line];
+    setTranscript(transcriptRef.current);
+  }, [mic, normCompare]);
+
+  // ── Speechmatics finals → the caller's current turn ────────────────
   useEffect(() => {
+    let partial = "";
     for (const chunk of stt.transcripts) {
-      if (!chunk.isFinal || seenFinalsRef.current.has(chunk)) continue;
+      if (!chunk.isFinal) {
+        partial = chunk.text;
+        continue;
+      }
+      if (seenFinalsRef.current.has(chunk)) continue;
       seenFinalsRef.current.add(chunk);
       const text = chunk.text.trim();
       if (!text || phaseRef.current !== "live") continue;
-      pushLine("user", text);
+      const boundary = turnBoundaryRef.current;
+      if (boundary != null && chunk.startTime < boundary - 0.2) {
+        // A late final from a turn already shown: it belongs to the line
+        // whose window it starts in (Speechmatics text replaces a fallback).
+        const w = [...userLineWindowsRef.current].reverse().find((x) => chunk.startTime >= x.from - 0.2);
+        const line = w ? transcriptRef.current[w.idx] : undefined;
+        if (w && line) {
+          w.smText = appendWords(w.smText, text);
+          const amended = { ...line, text: tidyTurn(w.smText) || line.text };
+          transcriptRef.current = transcriptRef.current.map((l, i) => (i === w.idx ? amended : l));
+          setTranscript(transcriptRef.current);
+          continue;
+        }
+      }
+      if (userTurnAtRef.current == null) userTurnAtRef.current = elapsedRef.current;
+      userTurnRef.current = appendWords(userTurnRef.current, text);
     }
-  }, [stt.transcripts, pushLine]);
+    if (phaseRef.current === "live" && (userTurnRef.current || partial)) {
+      if (userTurnAtRef.current == null && partial) userTurnAtRef.current = elapsedRef.current;
+      showUserPartial(partial);
+    }
+  }, [stt.transcripts, showUserPartial]);
 
-  // ── Gemini Live user transcription (final) → transcript lines ────────
-  // The Live hook now ACCUMULATES every interim/segment-final event into ONE
-  // user turn and calls this exactly once per complete spoken prompt. So the
-  // only dedup needed here is against the Speechmatics lane (which can final
-  // the same words and would otherwise create a duplicate line).
-  const onUserFinalTranscript = useCallback(
-    (text: string) => {
-      const t = text.trim();
-      if (!t || phaseRef.current !== "live") return;
-      if (seenUserTranscriptRef.current.has(t)) return;
-      if (normCompare(t, lastUserTextRef.current)) return;
-      seenUserTranscriptRef.current.add(t);
-      lastUserTextRef.current = t;
-      pushLine("user", t);
-    },
-    [pushLine]
-  );
+  // ── Gemini's transcription of the caller: fallback only ─────────────
+  const onUserFinalTranscript = useCallback((text: string) => {
+    const t = text.trim();
+    if (!t || phaseRef.current !== "live") return;
+    geminiUserTurnRef.current = mergePiece(geminiUserTurnRef.current, t);
+    if (userTurnAtRef.current == null) userTurnAtRef.current = elapsedRef.current;
+  }, []);
 
   // ── Report generation (server-side Gemini, fallback to instant stats) ─
   const generateReport = useCallback(async (reason: CallOutcome) => {
@@ -307,6 +431,11 @@ export function useCloserCall() {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
       }
+      if (silenceTimerRef.current) {
+        clearInterval(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      commitUserTurn();
       setOutcome(reason);
       setCustomerSpeaking(false);
       setCustomerPartial("");
@@ -329,7 +458,7 @@ export function useCloserCall() {
         captureSpeechData(ctx);
       }
     },
-    [mic, stt, dg, live, generateReport, setPhaseBoth, setLiveStateBoth]
+    [mic, stt, dg, live, generateReport, setPhaseBoth, setLiveStateBoth, commitUserTurn]
   );
 
   const endCallRef = useRef(endCall);
@@ -477,6 +606,20 @@ export function useCloserCall() {
     // Deepgram (hidden disfluency detection) and Gemini Live (customer
     // hears the user + barge-in VAD).
     mic.setOnAudioData((chunk, startSample) => {
+      let e = 0;
+      let peak = 0;
+      for (let i = 0; i < chunk.length; i++) {
+        const v = chunk[i];
+        e += v * v;
+        if (Math.abs(v) > peak) peak = Math.abs(v);
+      }
+      const now = Date.now();
+      lastChunkAtRef.current = now;
+      if (peak > 1e-4) lastSoundAtRef.current = now; // not digital silence (muted / dead mic)
+      if (Math.sqrt(e / Math.max(1, chunk.length)) > VOICE_RMS) {
+        lastVoiceAtRef.current = now;
+        nudgedRef.current = false;
+      }
       stt.sendAudio(chunk, startSample);
       dg.sendAudio(chunk, startSample);
       live.sendPcm(chunk);
@@ -489,6 +632,7 @@ export function useCloserCall() {
     dg.connect();
     setIsLive(true);
 
+    const level = INTENSITIES[ctx.intensity ?? DEFAULT_INTENSITY];
     live.start(buildCustomerSystemPrompt(ctx), {
       onOpen: () => {
         setPhaseBoth("live");
@@ -501,23 +645,42 @@ export function useCloserCall() {
             endCallRef.current("timeout");
           }
         }, 250);
+        // Silence and mic health, checked twice a second.
+        if (silenceTimerRef.current) clearInterval(silenceTimerRef.current);
+        customerDoneAtRef.current = 0;
+        silenceTimerRef.current = setInterval(() => {
+          if (phaseRef.current !== "live" || endedRef.current) return;
+          const now = Date.now();
+          // Technical: no audio at all, or digital silence, for 3 s → status
+          // line for the caller; the customer is NOT told (not acted out).
+          const micDead = now - lastChunkAtRef.current > 3000 || now - lastSoundAtRef.current > 3000;
+          setTechNote(micDead ? "mic-silent" : null);
+          if (micDead || level.silenceNudgeSec == null) return;
+          const done = customerDoneAtRef.current;
+          if (!done || customerTurnRef.current || nudgedRef.current) return;
+          const quietSince = Math.max(done, lastVoiceAtRef.current);
+          const quietSec = (now - quietSince) / 1000;
+          const wait = level.silenceNudgeSec + (patientRef.current ? 4 : 0);
+          if (quietSec >= wait) {
+            nudgedRef.current = true;
+            live.sendNote(`[the caller has been quiet for ${Math.round(quietSec)} seconds]`);
+          }
+        }, 500);
       },
-      onAiText: (text) => {
-        // Accumulate the customer's streaming reply into ONE line. The Live
-        // hook can deliver the same text twice (modelTurn text + output
-        // transcription) — dedup so the partial never doubles.
-        if (text && normCompare(text, customerPartialRef.current)) {
-          // Same words as what we already have — no-op.
-        } else {
-          customerPartialRef.current = text;
-          customerTurnRef.current = text;
-          setCustomerPartial(text);
-          setCustomerSpeaking(true);
-          setLiveStateBoth("customer_speaking");
-        }
+      onAiText: (piece) => {
+        // Output transcription arrives in pieces: build ONE customer line.
+        if (!customerTurnRef.current) commitUserTurn(); // the caller's turn is over
+        customerTurnRef.current = mergePiece(customerTurnRef.current, piece);
+        customerPartialRef.current = customerTurnRef.current.trim();
+        setCustomerPartial(customerPartialRef.current);
+        setCustomerSpeaking(true);
+        setLiveStateBoth("customer_speaking");
       },
+      onLatency: (l) => setLastLatency(l),
       onTurnComplete: () => {
-        const text = customerTurnRef.current.trim();
+        customerDoneAtRef.current = Date.now();
+        nudgedRef.current = false;
+        const text = tidyTurn(customerTurnRef.current);
         customerTurnRef.current = "";
         customerPartialRef.current = "";
         setCustomerPartial("");
@@ -545,9 +708,13 @@ export function useCloserCall() {
         }
       },
       onInterrupted: () => {
-        // The customer was cut off — drop their partial so the NEXT turn
-        // doesn't merge with the fragment that was playing when the user
-        // barged in.
+        // The customer was cut off: keep what they did say, marked as cut
+        // off, so the NEXT turn doesn't merge with it.
+        const cut = tidyTurn(customerTurnRef.current).replace(/[.!?]$/, "");
+        if (cut && !normCompare(cut, lastCustomerTextRef.current)) {
+          lastCustomerTextRef.current = cut;
+          pushLine("customer", `${cut}—`);
+        }
         customerTurnRef.current = "";
         customerPartialRef.current = "";
         setCustomerPartial("");
@@ -562,16 +729,18 @@ export function useCloserCall() {
       onBargeIn: () => {
         // Client-side VAD cut the customer's audio locally (Gemini 3.1 edge
         // case: server may not emit `interrupted` when the user is already
-        // speaking as the model's turn begins). Same partial cleanup as a
-        // server interruption — the user's new speech keeps accumulating.
-        customerTurnRef.current = "";
-        customerPartialRef.current = "";
-        setCustomerPartial("");
+        // speaking as the model's turn begins). The customer's line stays
+        // one line: the server's `interrupted` (or turnComplete) closes it.
         setInterruptedAt(Date.now());
       },
       onUserTranscript: (text) => {
-        userPartialRef.current = text;
-        setUserPartial(text);
+        // Speechmatics drives the visible partial; Gemini's is shown only
+        // while Speechmatics has nothing for this turn.
+        if (!userTurnRef.current && text) {
+          const t = tidyTurn(text).replace(/\.$/, "");
+          userPartialRef.current = t;
+          setUserPartial(t);
+        }
         setLiveStateBoth("user_speaking");
       },
       onUserFinalTranscript: onUserFinalTranscript,
@@ -591,8 +760,8 @@ export function useCloserCall() {
       // memory if the Live socket drops and reconnects mid-call.
       getHistory: () =>
         transcriptRef.current.map((l) => ({ role: l.role, text: l.text })),
-    });
-  }, [mic, stt, dg, live, pushLine, setPhaseBoth, setLiveStateBoth, onUserFinalTranscript, handleReconnect]);
+    }, { silenceDurationMs: turnSilenceMs(ctx.intensity ?? DEFAULT_INTENSITY, patientRef.current), greet: true });
+  }, [mic, stt, dg, live, pushLine, setPhaseBoth, setLiveStateBoth, onUserFinalTranscript, handleReconnect, commitUserTurn]);
 
   // ── Flow actions ──────────────────────────────────────────────────────
   const beginRoulette = useCallback(() => {
@@ -601,11 +770,14 @@ export function useCloserCall() {
 
   const onRouletteLand = useCallback(
     (product: string) => {
+      const level = intensityRef.current;
       const ctx: CallContext = {
         product,
         customerName: pickName(),
         persona: pickPersona(),
         mood: pickMood(),
+        attitude: pickAttitude(level),
+        intensity: level,
       };
       contextRef.current = ctx;
       setContext(ctx);
@@ -624,6 +796,12 @@ export function useCloserCall() {
 
   const endCallByUser = useCallback(() => endCall("user-ended"), [endCall]);
 
+  /** "I'm done": the caller ends their own turn (no waiting for silence). */
+  const finishMyTurn = useCallback(() => {
+    if (phaseRef.current !== "live") return;
+    live.endUserTurn();
+  }, [live]);
+
   const reset = useCallback(() => {
     endedRef.current = false;
     seenFinalsRef.current = new Set();
@@ -641,6 +819,19 @@ export function useCloserCall() {
       reconnectTimerRef.current = null;
     }
     transcriptRef.current = [];
+    userTurnRef.current = "";
+    geminiUserTurnRef.current = "";
+    userTurnAtRef.current = null;
+    turnBoundaryRef.current = null;
+    userLineWindowsRef.current = [];
+    customerDoneAtRef.current = 0;
+    nudgedRef.current = false;
+    if (silenceTimerRef.current) {
+      clearInterval(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    setTechNote(null);
+    setLastLatency(null);
     setTranscript([]);
     setElapsed(0);
     setContext(null);
@@ -667,6 +858,7 @@ export function useCloserCall() {
     () => () => {
       if (tickRef.current) clearInterval(tickRef.current);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (silenceTimerRef.current) clearInterval(silenceTimerRef.current);
     },
     []
   );
@@ -695,6 +887,13 @@ export function useCloserCall() {
     beginRoulette,
     onRouletteLand,
     endCallByUser,
+    finishMyTurn,
     reset,
+    intensity,
+    setIntensity,
+    patientListener,
+    setPatientListener,
+    techNote,
+    lastLatency,
   };
 }

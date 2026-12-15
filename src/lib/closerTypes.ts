@@ -1,4 +1,5 @@
 /** Shared types for Closer Mode — the cold-call sales simulator. */
+import type { Attitude, Intensity } from "../data/closerPersonas";
 
 /** Top-level screen phase (drives which screen CloserMode renders). */
 export type CallPhase =
@@ -48,6 +49,10 @@ export interface CallContext {
   persona: string;
   /** What the customer is "doing" when they answer. */
   mood: string;
+  /** How the customer treats the caller (picked from the intensity's mix). */
+  attitude?: Attitude;
+  /** Chosen by the user before the call. */
+  intensity?: Intensity;
 }
 
 export interface TranscriptLine {

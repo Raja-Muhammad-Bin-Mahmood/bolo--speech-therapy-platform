@@ -9,6 +9,9 @@ import {
   X,
 } from "lucide-react";
 import type { CallContext, TranscriptLine } from "../lib/closerTypes";
+import type { ReplyLatency } from "../hooks/useGeminiLive";
+import { Button } from "./ui/Button";
+import { isDebugUI } from "../lib/debugFlags";
 
 export function formatCallTime(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -36,6 +39,12 @@ interface CallScreenProps {
   sttNote: boolean;
   liveStatus: string;
   onEnd: () => void;
+  /** "I'm done": hand the turn to the customer now. */
+  onDone?: () => void;
+  /** Technical status (shown to the caller, never acted out by the customer). */
+  techNote?: "mic-silent" | null;
+  /** Timing of the last customer reply (debug view only). */
+  lastLatency?: ReplyLatency | null;
 }
 
 function Avatar({
@@ -114,13 +123,17 @@ export default function CallScreen(props: CallScreenProps) {
     sttNote,
     liveStatus,
     onEnd,
+    onDone,
+    techNote,
+    lastLatency,
   } = props;
+  const debug = useMemo(() => isDebugUI(), []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [transcript.length, customerPartial]);
+  }, [transcript.length, customerPartial, userPartial]);
 
   const showInterrupted =
     interruptedAt > 0 && Date.now() - interruptedAt < 3500;
@@ -267,12 +280,13 @@ export default function CallScreen(props: CallScreenProps) {
                     transcript.length === 0 &&
                     !customerPartial && (
                       <p className="text-center text-xs text-soft-gray/40 pt-10">
-                        Say hello — the customer just picked up…
+                        The customer is picking up…
                       </p>
                     )}
                 {transcript.map((line, i) => (
                   <div
                     key={i}
+                    data-role={line.role}
                     className={`flex items-start gap-2 ${line.role === "user" ? "flex-row-reverse" : ""}`}
                   >
                     <span className="text-[10px] font-mono text-soft-gray/40 mt-1 w-8 shrink-0 text-right">
@@ -361,6 +375,17 @@ export default function CallScreen(props: CallScreenProps) {
                   </span>
                 </div>
               )}
+              {techNote === "mic-silent" && !micMissing && (
+                <div
+                  className="w-full rounded-xl bg-amber-500/10 border border-amber-500/20 px-3 py-2.5 flex items-start gap-2 text-xs text-amber-200"
+                  role="status"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    Technical: no sound is reaching the call from your microphone. Check it isn’t muted. The customer isn’t told about this.
+                  </span>
+                </div>
+              )}
               {micMissing && (
                 <div className="w-full rounded-xl bg-amber-500/10 border border-amber-500/20 px-3 py-2.5 flex items-start gap-2 text-xs text-amber-200">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -386,6 +411,18 @@ export default function CallScreen(props: CallScreenProps) {
                   {liveState.replace(/_/g, " ")}
                 </span>
               </div>
+
+              {debug && lastLatency && (
+                <p className="text-micro font-mono text-soft-gray/60" aria-label="Last reply timing">
+                  reply: first audio {lastLatency.firstAudioMs ?? "–"} ms · generated {lastLatency.generationMs ?? "–"} ms · audio done {lastLatency.audioDoneMs ?? "–"} ms ({lastLatency.endedBy})
+                </p>
+              )}
+
+              {phase === "live" && onDone && (
+                <Button variant="glass" size="sm" onClick={onDone} aria-label="I'm done, your turn">
+                  I’m done — your turn
+                </Button>
+              )}
 
               {/* Controls */}
               <div className="flex items-center justify-center gap-8 w-full pt-2">
