@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from "react-router-dom";
-import { useMemo, useState, useEffect, useCallback } from "react";
+import { useMemo, useState, useEffect, useCallback, useRef } from "react";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -15,6 +15,8 @@ import {
   BookOpen,
   Type,
   Sparkles,
+  Check,
+  Loader2,
 } from "lucide-react";
 import Navbar from "../components/Navbar";
 import EvidenceReviewPanel from "../components/EvidenceReviewPanel";
@@ -51,6 +53,7 @@ import {
 import EventReviewList from "../components/EventReviewList";
 import MomentTranscript from "../components/MomentTranscript";
 import { Button } from "../components/ui/Button";
+import { focusRing } from "../components/ui/cx";
 import { alignScript, momentsOnScript } from "../lib/scriptAlign";
 import { momentCategory, momentsFromPayload, reviewWords as reviewWordsOf, type SessionMoment } from "../lib/sessionMoments";
 import {
@@ -396,14 +399,25 @@ export default function Analysis() {
   // ── REVIEW: the user confirms or dismisses what Bolo noticed ─────────
   // Bumped after every saved verdict so account-level aggregates reload.
   const [reviewVersion, setReviewVersion] = useState(0);
+  // The last answer that failed to save, shown at the top of the review
+  // until an answer saves again.
+  const [reviewSaveError, setReviewSaveError] = useState<string | null>(null);
   const handleReview = useCallback(
     async (
       event: OfficialDisfluencyEvent,
       status: ReviewStatus
     ): Promise<string | null> => {
-      if (!account) return "nobody is signed in";
+      if (!account) {
+        setReviewSaveError("you're not signed in");
+        return "you're not signed in";
+      }
       const res = await setEventReviewStatus(account, event, status);
-      if (!res.ok || !res.event) return res.error ?? "unknown error";
+      if (!res.ok || !res.event) {
+        const msg = res.error ?? "unknown error";
+        setReviewSaveError(msg);
+        return msg;
+      }
+      setReviewSaveError(null);
       const saved = res.event;
       void rec.reviewAnswer(saved.sessionId, {
         eventId: saved.id,
@@ -434,12 +448,18 @@ export default function Analysis() {
   const [passResult, setPassResult] = useState<VerbatimPassResult | null>(() => debugVerbatim ?? (sessionId ? savedVerbatimPassResult(sessionId) : null));
   const [verbatimBusy, setVerbatimBusy] = useState(false);
   const [verbatimError, setVerbatimError] = useState<string | null>(null);
-  const [verbatimRemember, setVerbatimRemember] = useState(false);
+  // "Not now" for this review only; the question comes back next session
+  const [verbatimDeclined, setVerbatimDeclined] = useState(false);
   const verbatimAudio = sessionId ? sessionAudio.sealedAudio(sessionId) : null;
   const signedIn = !!account && !account.isLocal;
   const canVerbatim = !passResult && !!verbatimAudio && !!sessionId;
+  // One pass per session at a time: the audio is sent (and paid for) once.
+  // A ref, not state: the auto-start effect can fire again before a state
+  // update lands (sign-in settling), and each firing would send it again.
+  const verbatimInFlight = useRef<string | null>(null);
   const startVerbatim = useCallback(async (remember = false) => {
-    if (!sessionId || !verbatimAudio || verbatimBusy) return;
+    if (!sessionId || !verbatimAudio || verbatimBusy || verbatimInFlight.current === sessionId) return;
+    verbatimInFlight.current = sessionId;
     if (remember) setVerbatimConsent(true);
     setVerbatimBusy(true);
     setVerbatimError(null);
@@ -447,13 +467,14 @@ export default function Analysis() {
       setPassResult(await runVerbatimPass(sessionId, verbatimAudio.wav));
     } catch (err) {
       setVerbatimError((err as Error).message || "The verbatim pass isn't available right now.");
+      verbatimInFlight.current = null; // "Try again" may send it again
     } finally {
       setVerbatimBusy(false);
     }
   }, [sessionId, verbatimAudio, verbatimBusy]);
   const autoVerbatim = verbatimConsent();
   useEffect(() => {
-    if (canVerbatim && signedIn && verbatimConsent() && !verbatimBusy && !verbatimError) void startVerbatim();
+    if (canVerbatim && signedIn && verbatimConsent() && !verbatimBusy && !verbatimError) void startVerbatim(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canVerbatim, signedIn]);
 
@@ -516,6 +537,9 @@ export default function Analysis() {
     },
     []
   );
+  // Saving this review's moments to the account failed: answers can't be
+  // stored until it works (shown when the user answers).
+  const [momentsSaveError, setMomentsSaveError] = useState<string | null>(null);
   const momentEvents = useMemo(() => {
     const out = new Map<string, OfficialDisfluencyEvent>();
     for (const m of reviewMoments) {
@@ -548,7 +572,11 @@ export default function Analysis() {
     if (!missing.length) return;
     let alive = true;
     void persistEvents(account, missing).then((res) => {
-      if (alive && res.ok) setOfficialEvents((prev) => [...prev, ...missing.filter((x) => !prev.some((p) => p.tokenId === x.tokenId))]);
+      if (!alive) return;
+      if (res.ok) {
+        setMomentsSaveError(null);
+        setOfficialEvents((prev) => [...prev, ...missing.filter((x) => !prev.some((p) => p.tokenId === x.tokenId))]);
+      } else setMomentsSaveError(res.error ?? "unknown error");
     });
     return () => {
       alive = false;
@@ -574,6 +602,22 @@ export default function Analysis() {
     },
     [momentEvents]
   );
+  /** An answer given on a transcript marker: saved on the moment's event. */
+  const answerMoment = useCallback(
+    async (m: SessionMoment, status: ReviewStatus): Promise<string | null> => {
+      const e = momentEvents.get(m.id);
+      if (!e) {
+        const msg = momentsSaveError
+          ? `this session's moments couldn't be saved to your account (${momentsSaveError})`
+          : "this moment isn't in your account yet (still saving the session)";
+        setReviewSaveError(msg);
+        return msg;
+      }
+      return handleReview(e, status);
+    },
+    [momentEvents, handleReview, momentsSaveError]
+  );
+  const answeredCount = reviewListEvents.filter((e) => reviewStatusOf(e) !== "suggested").length;
 
   // ── COMMON ONSETS (account-level onset-letter data) ───────────────────
   // The SAME saved records that drive the manual-annotation review — loaded
@@ -839,6 +883,326 @@ export default function Analysis() {
           </h1>
           <p className="text-sm text-soft-gray/60">Topic: {topic}</p>
         </motion.div>
+
+        {/* ── THE REVIEW, first: what Bolo heard and what you say about it.
+            The verbatim pass status, the script (Script Mode), the transcript
+            with answerable markers, then the full list. Scores follow. */}
+        <div data-testid="review-block">
+        {/* The verbatim pass after Stop: asked once, then remembered; its
+            state is always in words (asking, running, done, failed). */}
+        {(transcriptTokens.length > 0 || reviewWordList.length > 0 || canVerbatim) && (
+          <div
+            className="mb-4 rounded-tile bg-white/5 border border-white/10 px-4 py-3 text-xs text-soft-gray"
+            data-testid="verbatim-status"
+            data-state={passResult ? "done" : verbatimBusy ? "running" : verbatimError ? "failed" : !signedIn ? "signed-out" : !verbatimAudio ? "no-audio" : verbatimDeclined ? "declined" : autoVerbatim ? "starting" : "asking"}
+          >
+            {passResult ? (
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Check className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden />
+                <span className="text-white font-medium">Verbatim pass done</span>
+                <span>
+                  {passResult.debug
+                    ? "· saved words from this recording (dev replay, nothing sent)"
+                    : `· ${passResult.provider === "elevenlabs" ? "ElevenLabs" : "AssemblyAI"} · ${reviewWordList.length} words. The markers below come from it.`}
+                </span>
+                {!passResult.debug && autoVerbatim && (
+                  <button type="button" className={`underline hover:text-white min-h-9 ${focusRing}`} onClick={() => setVerbatimConsent(false)}>
+                    Ask me first next time
+                  </button>
+                )}
+              </p>
+            ) : verbatimBusy ? (
+              <p className="flex items-center gap-2" role="status">
+                <Loader2 className="w-4 h-4 motion-safe:animate-spin shrink-0" aria-hidden />
+                <span>
+                  <span className="text-white font-medium">Verbatim pass running.</span> ElevenLabs is listening closely to your recording for stammers…
+                </span>
+              </p>
+            ) : verbatimError ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-red-300" role="alert">
+                  <span className="font-medium">Verbatim pass failed:</span> {verbatimError}
+                </p>
+                {verbatimAudio && signedIn && (
+                  <Button variant="glass" size="sm" className="min-h-11" onClick={() => void startVerbatim(true)}>
+                    Try again
+                  </Button>
+                )}
+              </div>
+            ) : !signedIn ? (
+              <p>Sign in to get a verbatim pass for stammers. The markers below come from the live transcript.</p>
+            ) : !verbatimAudio ? (
+              <p>No verbatim pass for this review: the recording is only kept until you leave this page. The markers below come from the live transcript.</p>
+            ) : verbatimDeclined ? (
+              <p className="flex flex-wrap items-center gap-x-2">
+                No verbatim pass this time. The markers below come from the live transcript.
+                <button type="button" className={`underline hover:text-white min-h-9 ${focusRing}`} onClick={() => setVerbatimDeclined(false)}>
+                  Find stammers after all
+                </button>
+              </p>
+            ) : autoVerbatim ? (
+              <p role="status">Starting the verbatim pass…</p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <p className="min-w-0">
+                  <span className="text-white font-medium">{VERBATIM_NOTICE}</span> Bolo asks once and remembers your answer.
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button variant="glass" size="sm" className="min-h-11" onClick={() => void startVerbatim(true)}>
+                    Find stammers
+                  </Button>
+                  <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setVerbatimDeclined(true)}>
+                    Not now
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* An answer that didn't save stays on screen until one saves. */}
+        {reviewSaveError && (
+          <p className="mb-4 rounded-tile border border-red-400/20 bg-red-500/10 px-4 py-3 text-xs text-red-300" role="alert" data-testid="review-save-error">
+            <span className="font-medium">Your last answer wasn't saved:</span> {reviewSaveError}. It isn't stored in your account; try again.
+          </p>
+        )}
+
+        {/* ── SCRIPT MODE review — the intact script with its purple
+               disfluency annotations (same classification as the live
+               pager). The script text is preserved EXACTLY. ──────────── */}
+        {isScriptMode && scriptReview && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.31 }}
+            className="glass rounded-2xl p-5 mb-8 border border-neon-purple/10"
+          >
+            <div className="flex items-center gap-2 mb-3">
+              <BookOpen className="w-4 h-4 text-neon-purple" />
+              <h3 className="font-heading text-sm font-semibold text-white">
+                Script Review — {scriptReview.title}
+              </h3>
+              <span className="ml-auto text-[10px] text-soft-gray/50">
+                original script · purple = detected on this word
+              </span>
+            </div>
+
+            {/* Legend: every state has a shape or a word, not only a colour */}
+            <div className="flex flex-wrap gap-1.5 mb-3">
+              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-[#BD8CFF]/90 bg-[#BD8CFF]/10">
+                <span className="w-2 h-2 rounded-sm bg-[#BD8CFF]/70" />
+                stammer on this word (solid = likely, dashed = possible)
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-emerald-300/80 bg-emerald-400/10">
+                <span className="w-2 h-2 rounded-sm bg-emerald-300/70" />
+                read
+              </span>
+              {scriptFinal && (
+                <>
+                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-amber-400/80 bg-white/5">
+                    <span className="underline decoration-wavy decoration-amber-400/40">word</span> read differently
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-red-400/45 bg-white/5">
+                    <span className="line-through">word</span> skipped
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* The ORIGINAL script — every word rendered as-is; annotations
+                are applied per script-token index and NEVER modify the
+                text. */}
+            <div className="bg-white/5 rounded-xl p-4 max-h-72 overflow-y-auto leading-[2.2] text-base font-light">
+              {scriptReview.tokens.map((word, i) => {
+                if (scriptFinal) {
+                  const r = scriptFinal.alignment.script[i];
+                  const ms = scriptFinal.onWord[i];
+                  const likely = ms.some((m) => m.certainty === "likely");
+                  const kinds = [...new Set(ms.map((m) => m.category.replace("_", " ")))].join(", ");
+                  const heard = r.spoken != null ? scriptFinal.alignment.spokenSorted[r.spoken]?.text : undefined;
+                  const cls = ms.length
+                    ? `underline decoration-2 ${likely ? "" : "decoration-dashed"} decoration-purple-400 underline-offset-4 bg-[#BD8CFF]/10 text-[#BD8CFF]/90`
+                    : r.state === "read"
+                      ? "text-[#4ADE80]/85"
+                      : r.state === "substituted"
+                        ? "text-amber-400/80 underline decoration-wavy decoration-amber-400/40 underline-offset-4"
+                        : r.state === "skipped"
+                          ? "text-red-400/45 line-through"
+                          : r.state === "uncertain"
+                            ? "text-soft-gray/45 underline decoration-dotted decoration-white/30 underline-offset-4"
+                            : "text-white/75";
+                  const title = [
+                    ms.length ? `${likely ? "Likely" : "Possible"} ${kinds} on this word` : "",
+                    r.state === "read" ? (ms.length ? "" : "Read") : r.state === "substituted" ? `Read as “${heard}”` : r.state === "skipped" ? "Skipped" : r.state === "uncertain" ? "Not heard" : "Not reached",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <span key={`${i}-${word}`} className={`inline-block rounded px-0.5 transition-colors duration-200 cursor-help ${cls}`} title={title}>
+                      {word}
+                    </span>
+                  );
+                }
+                const detail = scriptReview.details[i];
+                const isDisfluent =
+                  detail?.disfluency && detail.disfluency !== "filler";
+                const isMatched = detail?.state === "matched";
+                const cls = isDisfluent
+                  ? "underline decoration-2 decoration-purple-400 underline-offset-4 bg-[#BD8CFF]/10 text-[#BD8CFF]/90"
+                  : isMatched
+                    ? "text-[#4ADE80]/85"
+                    : "text-white/75";
+                return (
+                  <span
+                    key={`${i}-${word}`}
+                    className={`inline-block rounded px-0.5 transition-colors duration-200 cursor-help ${cls}`}
+                    title={
+                      isDisfluent
+                        ? `Detected disfluency · ${detail.disfluency} (on this script word)`
+                        : isMatched
+                          ? "Well said ✓"
+                          : "Not read or skipped"
+                    }
+                  >
+                    {word}
+                  </span>
+                );
+              })}
+            </div>
+
+            {scriptFinal && (
+              <p className="text-xs text-soft-gray mt-3" data-testid="script-deviations">
+                Reading: {scriptFinal.alignment.deviations.skipped} skipped · {scriptFinal.alignment.deviations.substituted} read differently ·{" "}
+                {scriptFinal.alignment.deviations.inserted} extra words. Stammers on script words:{" "}
+                {scriptFinal.onWord.filter((x) => x.length).length}. Laid onto the script from{" "}
+                {scriptFinal.fromPass ? "the verbatim pass" : "the live transcript"}.
+              </p>
+            )}
+
+            <p className="text-caption text-soft-gray mt-2">
+              The script is shown exactly as written. A purple word has a stammer Bolo noticed on it. Press its marker in Your Transcript below to say whether it happened.
+            </p>
+          </motion.div>
+        )}
+
+        {/* ── AFTER-SESSION TRANSCRIPT: one marker per moment ───────────
+            The verbatim pass's verbatim words when there are any, else the
+            SAVED live transcript; every moment (lib/sessionMoments) is one
+            marker on its word or in its gap. */}
+        {(transcriptTokens.length > 0 || reviewWordList.length > 0) && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.31 }}
+            className="glass rounded-2xl p-5 mb-8 border border-neon-purple/10"
+          >
+            <div className="flex items-center gap-2 mb-3">
+              <MessageSquare className="w-4 h-4 text-neon-purple" />
+              <h3 className="font-heading text-sm font-semibold text-white">
+                Your Transcript
+              </h3>
+              <span className="ml-auto text-[10px] text-soft-gray/50">
+                {passResult
+                  ? `verbatim pass (${passResult.provider === "elevenlabs" ? "ElevenLabs" : "AssemblyAI"}) · ${reviewWordList.length} words`
+                  : `${transcriptTokens.length} tokens · same as live`}
+                {reviewListEvents.length > 0 && (
+                  <span className="text-soft-gray" data-testid="answered-count">
+                    {" "}· {answeredCount} of {reviewListEvents.length} answered
+                  </span>
+                )}
+              </span>
+            </div>
+
+
+            {/* Legend: state in text and line style, never colour alone */}
+            <div className="flex flex-wrap gap-1.5 mb-3 text-[10px] text-soft-gray/70">
+              <span className="px-2 py-0.5 rounded-full bg-white/5">one marker per moment, named in text</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5"><span className="border-b-2 border-solid border-current">solid</span> = likely</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5"><span className="border-b-2 border-dashed border-current">dashed</span> "possible" = one signal only</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5">✓ = you confirmed</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/5">blocks and pauses sit between words</span>
+            </div>
+
+            <div className="bg-white/5 rounded-xl p-4 max-h-80 overflow-y-auto">
+              <MomentTranscript
+                words={reviewWordList}
+                moments={reviewMoments}
+                statusOf={momentStatus}
+                onAnswer={answerMoment}
+                answerBlocked={!account ? "Sign in to save your answers." : null}
+              />
+            </div>
+
+            {/* Structured disfluency data — saved, never lost */}
+            {sessionDisfluencies.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-white/5">
+                <p className="text-[10px] text-soft-gray/40 mb-2">
+                  {sessionDisfluencies.length} disfluencies saved as structured
+                  data (full word · first letter for stutter-like · full filler
+                  word · type · timestamp · sentence).
+                </p>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                  {sessionDisfluencies.map((d: any, i: number) => (
+                    <span
+                      key={d.tokenId ?? i}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-mono"
+                      style={{
+                        color: d.type === "filler" ? "#FCD34D" : "#BD8CFF",
+                        backgroundColor:
+                          d.type === "filler"
+                            ? "rgba(252,211,77,0.08)"
+                            : "rgba(189,140,255,0.08)",
+                        border: `1px solid ${
+                          d.type === "filler"
+                            ? "rgba(252,211,77,0.25)"
+                            : "rgba(189,140,255,0.25)"
+                        }`,
+                      }}
+                      title={`${d.type} · ${d.source} · ${d.timeMs}ms · sentence ${d.utterance}: ${d.sentence}`}
+                    >
+                      <span className="opacity-70">{d.type}</span>
+                      <span className="font-semibold">"{d.word}"</span>
+                      {d.firstLetter != null && (
+                        <span className="opacity-50">/{d.firstLetter}/</span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </motion.div>
+        )}
+
+        {/* ── Saving this session to the account failed (non-blocking) ─── */}
+        {saveState?.status === "failed" && (
+          <p
+            role="status"
+            className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-tile px-4 py-3 mb-8"
+          >
+            This session wasn't fully saved to your account ({saveState.error}).
+            You can still review it here, but it may be gone after a reload and
+            won't count toward your onsets or exercises.
+          </p>
+        )}
+
+        {/* ── What Bolo noticed: confirm / dismiss each suggestion ─────── */}
+        {reviewListEvents.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.3 }}
+            className="mb-8"
+          >
+            <EventReviewList
+              events={reviewListEvents}
+              onReview={handleReview}
+              canSave={!!account}
+              certaintyOf={certaintyOfEvent}
+            />
+          </motion.div>
+        )}
+
+        </div>
 
         {/* ── Sensor Data Section (Phase 1) ───────────────────── */}
         {isSensorOnly && sensorStats && (
@@ -1347,260 +1711,6 @@ export default function Analysis() {
             exercise library — no AI-generated drills, just targeted practice.
           </p>
         </motion.div>
-
-        {/* ── SCRIPT MODE review — the intact script with its purple
-               disfluency annotations (same classification as the live
-               pager). The script text is preserved EXACTLY. ──────────── */}
-        {isScriptMode && scriptReview && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.31 }}
-            className="glass rounded-2xl p-5 mb-8 border border-neon-purple/10"
-          >
-            <div className="flex items-center gap-2 mb-3">
-              <BookOpen className="w-4 h-4 text-neon-purple" />
-              <h3 className="font-heading text-sm font-semibold text-white">
-                Script Review — {scriptReview.title}
-              </h3>
-              <span className="ml-auto text-[10px] text-soft-gray/50">
-                original script · purple = detected on this word
-              </span>
-            </div>
-
-            {/* Legend: every state has a shape or a word, not only a colour */}
-            <div className="flex flex-wrap gap-1.5 mb-3">
-              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-[#BD8CFF]/90 bg-[#BD8CFF]/10">
-                <span className="w-2 h-2 rounded-sm bg-[#BD8CFF]/70" />
-                stammer on this word (solid = likely, dashed = possible)
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-emerald-300/80 bg-emerald-400/10">
-                <span className="w-2 h-2 rounded-sm bg-emerald-300/70" />
-                read
-              </span>
-              {scriptFinal && (
-                <>
-                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-amber-400/80 bg-white/5">
-                    <span className="underline decoration-wavy decoration-amber-400/40">word</span> read differently
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full text-red-400/45 bg-white/5">
-                    <span className="line-through">word</span> skipped
-                  </span>
-                </>
-              )}
-            </div>
-
-            {/* The ORIGINAL script — every word rendered as-is; annotations
-                are applied per script-token index and NEVER modify the
-                text. */}
-            <div className="bg-white/5 rounded-xl p-4 max-h-72 overflow-y-auto leading-[2.2] text-base font-light">
-              {scriptReview.tokens.map((word, i) => {
-                if (scriptFinal) {
-                  const r = scriptFinal.alignment.script[i];
-                  const ms = scriptFinal.onWord[i];
-                  const likely = ms.some((m) => m.certainty === "likely");
-                  const kinds = [...new Set(ms.map((m) => m.category.replace("_", " ")))].join(", ");
-                  const heard = r.spoken != null ? scriptFinal.alignment.spokenSorted[r.spoken]?.text : undefined;
-                  const cls = ms.length
-                    ? `underline decoration-2 ${likely ? "" : "decoration-dashed"} decoration-purple-400 underline-offset-4 bg-[#BD8CFF]/10 text-[#BD8CFF]/90`
-                    : r.state === "read"
-                      ? "text-[#4ADE80]/85"
-                      : r.state === "substituted"
-                        ? "text-amber-400/80 underline decoration-wavy decoration-amber-400/40 underline-offset-4"
-                        : r.state === "skipped"
-                          ? "text-red-400/45 line-through"
-                          : r.state === "uncertain"
-                            ? "text-soft-gray/45 underline decoration-dotted decoration-white/30 underline-offset-4"
-                            : "text-white/75";
-                  const title = [
-                    ms.length ? `${likely ? "Likely" : "Possible"} ${kinds} on this word` : "",
-                    r.state === "read" ? (ms.length ? "" : "Read") : r.state === "substituted" ? `Read as “${heard}”` : r.state === "skipped" ? "Skipped" : r.state === "uncertain" ? "Not heard" : "Not reached",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  return (
-                    <span key={`${i}-${word}`} className={`inline-block rounded px-0.5 transition-colors duration-200 cursor-help ${cls}`} title={title}>
-                      {word}
-                    </span>
-                  );
-                }
-                const detail = scriptReview.details[i];
-                const isDisfluent =
-                  detail?.disfluency && detail.disfluency !== "filler";
-                const isMatched = detail?.state === "matched";
-                const cls = isDisfluent
-                  ? "underline decoration-2 decoration-purple-400 underline-offset-4 bg-[#BD8CFF]/10 text-[#BD8CFF]/90"
-                  : isMatched
-                    ? "text-[#4ADE80]/85"
-                    : "text-white/75";
-                return (
-                  <span
-                    key={`${i}-${word}`}
-                    className={`inline-block rounded px-0.5 transition-colors duration-200 cursor-help ${cls}`}
-                    title={
-                      isDisfluent
-                        ? `Detected disfluency · ${detail.disfluency} (on this script word)`
-                        : isMatched
-                          ? "Well said ✓"
-                          : "Not read or skipped"
-                    }
-                  >
-                    {word}
-                  </span>
-                );
-              })}
-            </div>
-
-            {scriptFinal && (
-              <p className="text-xs text-soft-gray mt-3" data-testid="script-deviations">
-                Reading: {scriptFinal.alignment.deviations.skipped} skipped · {scriptFinal.alignment.deviations.substituted} read differently ·{" "}
-                {scriptFinal.alignment.deviations.inserted} extra words. Stammers on script words:{" "}
-                {scriptFinal.onWord.filter((x) => x.length).length}. Laid onto the script from{" "}
-                {scriptFinal.fromPass ? "the verbatim pass" : "the live transcript"}.
-              </p>
-            )}
-
-            <p className="text-caption text-soft-gray mt-2">
-              The script is shown exactly as written. A purple word has a stammer Bolo noticed on it: confirm or dismiss each one under What Bolo noticed.
-            </p>
-          </motion.div>
-        )}
-
-        {/* ── AFTER-SESSION TRANSCRIPT: one marker per moment ───────────
-            The verbatim pass's verbatim words when there are any, else the
-            SAVED live transcript; every moment (lib/sessionMoments) is one
-            marker on its word or in its gap. */}
-        {(transcriptTokens.length > 0 || reviewWordList.length > 0) && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.31 }}
-            className="glass rounded-2xl p-5 mb-8 border border-neon-purple/10"
-          >
-            <div className="flex items-center gap-2 mb-3">
-              <MessageSquare className="w-4 h-4 text-neon-purple" />
-              <h3 className="font-heading text-sm font-semibold text-white">
-                Your Transcript
-              </h3>
-              <span className="ml-auto text-[10px] text-soft-gray/50">
-                {passResult
-                  ? `verbatim pass (${passResult.provider === "elevenlabs" ? "ElevenLabs" : "AssemblyAI"}) · ${reviewWordList.length} words`
-                  : `${transcriptTokens.length} tokens · same as live`}
-              </span>
-            </div>
-
-            {/* The verbatim pass: asked first, then remembered */}
-            {canVerbatim && (
-              <div className="mb-3 rounded-xl bg-white/5 border border-white/10 px-3 py-2.5 text-xs text-soft-gray/80" role="note" data-testid="verbatim-notice">
-                <p className="font-medium text-white">{VERBATIM_NOTICE}</p>
-                {!signedIn ? (
-                  <p className="mt-1 text-soft-gray/70">Sign in to get a verbatim pass for stammers.</p>
-                ) : verbatimBusy ? (
-                  <p className="mt-1 text-soft-gray/70" aria-live="polite">Listening closely…</p>
-                ) : autoVerbatim && !verbatimError ? null : (
-                  <div className="mt-2 flex flex-wrap items-center gap-3">
-                    <Button variant="glass" size="sm" onClick={() => void startVerbatim(verbatimRemember)}>
-                      {verbatimError ? "Try again" : "Find stammers"}
-                    </Button>
-                    <label className="inline-flex items-center gap-1.5 text-soft-gray/80">
-                      <input type="checkbox" checked={verbatimRemember} onChange={(e) => setVerbatimRemember(e.target.checked)} />
-                      Always do this after a session
-                    </label>
-                    {verbatimError && <span className="text-amber-200/90" role="alert">{verbatimError}</span>}
-                  </div>
-                )}
-              </div>
-            )}
-            {passResult && !passResult.debug && autoVerbatim && (
-              <p className="mb-3 text-[11px] text-soft-gray/60">
-                {VERBATIM_NOTICE}{" "}
-                <button type="button" className="underline hover:text-white" onClick={() => setVerbatimConsent(false)}>
-                  Ask me first next time
-                </button>
-              </p>
-            )}
-
-            {/* Legend: state in text and line style, never colour alone */}
-            <div className="flex flex-wrap gap-1.5 mb-3 text-[10px] text-soft-gray/70">
-              <span className="px-2 py-0.5 rounded-full bg-white/5">one marker per moment, named in text</span>
-              <span className="px-2 py-0.5 rounded-full bg-white/5"><span className="border-b-2 border-solid border-current">solid</span> = likely</span>
-              <span className="px-2 py-0.5 rounded-full bg-white/5"><span className="border-b-2 border-dashed border-current">dashed</span> "possible" = one signal only</span>
-              <span className="px-2 py-0.5 rounded-full bg-white/5">✓ = you confirmed</span>
-              <span className="px-2 py-0.5 rounded-full bg-white/5">blocks and pauses sit between words</span>
-            </div>
-
-            <div className="bg-white/5 rounded-xl p-4 max-h-80 overflow-y-auto">
-              <MomentTranscript words={reviewWordList} moments={reviewMoments} statusOf={momentStatus} />
-            </div>
-
-            {/* Structured disfluency data — saved, never lost */}
-            {sessionDisfluencies.length > 0 && (
-              <div className="mt-3 pt-3 border-t border-white/5">
-                <p className="text-[10px] text-soft-gray/40 mb-2">
-                  {sessionDisfluencies.length} disfluencies saved as structured
-                  data (full word · first letter for stutter-like · full filler
-                  word · type · timestamp · sentence).
-                </p>
-                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                  {sessionDisfluencies.map((d: any, i: number) => (
-                    <span
-                      key={d.tokenId ?? i}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-mono"
-                      style={{
-                        color: d.type === "filler" ? "#FCD34D" : "#BD8CFF",
-                        backgroundColor:
-                          d.type === "filler"
-                            ? "rgba(252,211,77,0.08)"
-                            : "rgba(189,140,255,0.08)",
-                        border: `1px solid ${
-                          d.type === "filler"
-                            ? "rgba(252,211,77,0.25)"
-                            : "rgba(189,140,255,0.25)"
-                        }`,
-                      }}
-                      title={`${d.type} · ${d.source} · ${d.timeMs}ms · sentence ${d.utterance}: ${d.sentence}`}
-                    >
-                      <span className="opacity-70">{d.type}</span>
-                      <span className="font-semibold">"{d.word}"</span>
-                      {d.firstLetter != null && (
-                        <span className="opacity-50">/{d.firstLetter}/</span>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-          </motion.div>
-        )}
-
-        {/* ── Saving this session to the account failed (non-blocking) ─── */}
-        {saveState?.status === "failed" && (
-          <p
-            role="status"
-            className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-tile px-4 py-3 mb-8"
-          >
-            This session wasn't fully saved to your account ({saveState.error}).
-            You can still review it here, but it may be gone after a reload and
-            won't count toward your onsets or exercises.
-          </p>
-        )}
-
-        {/* ── What Bolo noticed: confirm / dismiss each suggestion ─────── */}
-        {reviewListEvents.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.3 }}
-            className="mb-8"
-          >
-            <EventReviewList
-              events={reviewListEvents}
-              onReview={handleReview}
-              canSave={!!account}
-              certaintyOf={certaintyOfEvent}
-            />
-          </motion.div>
-        )}
 
         {/* ── Manual Marker Review + Annotation (post-session) ────────── */}
         {/* The user reviews every MARKER dropped during the session and

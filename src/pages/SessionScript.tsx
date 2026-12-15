@@ -89,7 +89,9 @@ export default function SessionScript() {
   const { user, isLocal, saveSessionData } = useAuth();
 
   // ── Passage (randomize/select with the existing library animation) ──
-  const [passage, setPassage] = useState<SLPPassage>(() => getRandomPassage());
+  // Dev: ?script=T5 reads a test's clean script, ?passage=<id> picks a
+  // library passage (the end-to-end test and screenshots use these).
+  const [passage, setPassage] = useState<SLPPassage>(() => devPassageFromUrl() ?? getRandomPassage());
   const [selectedPassage, setSelectedPassage] = useState<string | null>(null);
   const [showLibrary, setShowLibrary] = useState(false);
   const [phase, setPhase] = useState<Phase>("ready");
@@ -747,6 +749,15 @@ export default function SessionScript() {
       </div>
     </div>
   );
+}
+
+function devPassageFromUrl(): SLPPassage | null {
+  if (!import.meta.env.DEV) return null;
+  const q = new URLSearchParams(window.location.search);
+  const t = q.get("script");
+  if (t) return replayPassageFromTest(t);
+  const id = q.get("passage");
+  return id ? SLP_PASSAGES.find((p) => p.id === id) ?? null : null;
 }
 
 /** Dev replays: a test script as a passage, as a reader would see it. */

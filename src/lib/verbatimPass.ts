@@ -57,9 +57,24 @@ function saveVerbatimPassResult(sessionId: string, r: VerbatimPassResult): void 
   }
 }
 
+// One request per session at a time: a second caller (the review mounting
+// twice, an effect firing again) gets the same answer, and the audio is sent
+// and paid for once. A failed request is forgotten so "Try again" can send.
+const inFlight = new Map<string, Promise<VerbatimPassResult>>();
+
 /** Send the WAV and return the verbatim words. Throws ProviderAccessError
  *  with a message ready to show. */
-export async function runVerbatimPass(sessionId: string, wav: Uint8Array): Promise<VerbatimPassResult> {
+export function runVerbatimPass(sessionId: string, wav: Uint8Array): Promise<VerbatimPassResult> {
+  const saved = savedVerbatimPassResult(sessionId);
+  if (saved) return Promise.resolve(saved);
+  const pending = inFlight.get(sessionId);
+  if (pending) return pending;
+  const p = sendVerbatimPass(sessionId, wav).finally(() => inFlight.delete(sessionId));
+  inFlight.set(sessionId, p);
+  return p;
+}
+
+async function sendVerbatimPass(sessionId: string, wav: Uint8Array): Promise<VerbatimPassResult> {
   const token = await userAccessToken();
   if (!token) throw new ProviderAccessError("sign-in", SIGN_IN_MESSAGES.verbatim);
   let res: Response;
