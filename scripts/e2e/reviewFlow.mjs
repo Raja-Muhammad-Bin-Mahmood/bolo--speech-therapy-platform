@@ -357,10 +357,13 @@ try {
     await page.getByRole("button", { name: "Stop recording" }).waitFor({ timeout: 20000 });
     const live = page.locator('[role="log"]').first();
     let liveWords = 0;
-    for (let i = 0; i < Math.ceil(seconds) + 5 && liveWords < 3; i++) {
+    for (let i = 0; i < Math.ceil(seconds) + 5 && liveWords < 5; i++) {
       await sleep(1000);
-      liveWords = ((await live.innerText().catch(() => "")) ?? "").split(/\s+/).filter((w) => /[a-z]/i.test(w)).length;
+      // the empty line says "Start speaking/reading. … appear here." — not words
+      const text = ((await live.innerText().catch(() => "")) ?? "").replace(/Start (speaking|reading)\.[^.]*appear here\.?/i, "");
+      liveWords = text.split(/\s+/).filter((w) => /[a-z]/i.test(w)).length;
     }
+    await sleep(2500); // a few more words for the screenshot
     check(`${c.name}: live transcript shows words`, liveWords >= 3, `${liveWords} words on the live line`);
     await page.screenshot({ path: join(OUT, `${c.name}-live.png`) });
     // let the whole WAV play, plus a moment for the last words
