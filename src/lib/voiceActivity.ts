@@ -15,15 +15,33 @@ interface VadState {
   speaking: boolean;
   /** Frames since the user last crossed above the threshold. */
   sinceSpeech: number;
+  /** Loud frames in a row (for the onset requirement). */
+  run: number;
 }
+
+export interface VoiceActivityOptions {
+  /** A frame also needs at least this absolute RMS (0–1) to count as speech.
+   *  In a quiet room the floor sinks to ~0.001, and the echo-cancelled
+   *  remains of the customer's own voice then crossed 2.2 × floor: six
+   *  phantom barge-ins in the 2026-12-16 Closer call (0 with 0.01). */
+  minRms?: number;
+  /** Loud frames in a row before speech starts (4 × 40 ms ≈ 160 ms). */
+  onsetFrames?: number;
+}
+
+/** The barge-in gate's settings: checked on the 2026-12-16 call and on
+ *  T9 / B2a, where every real speech start still fires. */
+export const BARGE_IN_GATE: Required<VoiceActivityOptions> = { minRms: 0.01, onsetFrames: 4 };
 
 const FLOOR_ALPHA = 0.02; // slow EMA of quiet frames
 const SPEECH_RATIO = 2.2; // rms must be this × floor to count as speech
 const HYST_RATIO = 1.6; // drop below this to exit speech (hysteresis)
 const HOLD_FRAMES = 6; // keep "speaking" for ~150ms after the last loud frame
 
-export function createVoiceActivity() {
-  const state: VadState = { floor: 0.004, speaking: false, sinceSpeech: 0 };
+export function createVoiceActivity(opts: VoiceActivityOptions = {}) {
+  const minRms = opts.minRms ?? 0;
+  const onsetFrames = Math.max(1, opts.onsetFrames ?? 1);
+  const state: VadState = { floor: 0.004, speaking: false, sinceSpeech: 0, run: 0 };
 
   /**
    * Feed one 20ms-ish mic frame. Returns true when the user just STARTED
@@ -44,8 +62,9 @@ export function createVoiceActivity() {
       state.floor = Math.max(0.001, state.floor);
     }
 
+    state.run = ratio > SPEECH_RATIO && rms >= minRms ? state.run + 1 : 0;
     let rising = false;
-    if (!state.speaking && ratio > SPEECH_RATIO) {
+    if (!state.speaking && state.run >= onsetFrames) {
       state.speaking = true;
       state.sinceSpeech = 0;
       rising = true;
@@ -65,6 +84,7 @@ export function createVoiceActivity() {
     state.floor = 0.004;
     state.speaking = false;
     state.sinceSpeech = 0;
+    state.run = 0;
   };
 
   return { feed, isSpeaking, reset };

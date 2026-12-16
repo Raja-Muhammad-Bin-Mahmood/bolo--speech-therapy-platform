@@ -9,7 +9,7 @@ import {
 import { callProviderFunction } from "../lib/providerAccess";
 import * as rec from "../lib/debug/recorder";
 import { AudioQueue, float32ToInt16, int16ToBase64 } from "../lib/closerAudio";
-import { createVoiceActivity } from "../lib/voiceActivity";
+import { createVoiceActivity, BARGE_IN_GATE } from "../lib/voiceActivity";
 import { mergePiece } from "../lib/closerTurns";
 
 /**
@@ -197,7 +197,7 @@ export function useGeminiLive() {
   const [status, setStatus] = useState<LiveStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   // Lightweight barge-in VAD (RMS gate on the live mic stream).
-  const vadRef = useRef(createVoiceActivity());
+  const vadRef = useRef(createVoiceActivity(BARGE_IN_GATE));
   // True while customer audio is actively playing (armed for barge-in).
   const playingRef = useRef(false);
   // Turn-end silence VAD: a dedicated detector so it never shares state with

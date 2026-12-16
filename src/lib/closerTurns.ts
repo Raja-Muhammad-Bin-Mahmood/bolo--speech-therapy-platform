@@ -34,6 +34,8 @@ export function appendWords(sofar: string, chunk: string): string {
   return sofar ? `${sofar} ${c}` : c;
 }
 
+const NO_END_STOP = /\b(the|a|an|to|of|my|your|our|their|his|her|its|and|but|or|for|with|from|at|in|on|about|between|into|than)\.\s+(\S+)/gi;
+
 /**
  * One turn as a proper sentence (or sentences): single spaces, no space
  * before punctuation, no stray punctuation-only pieces, a capital first
@@ -47,6 +49,11 @@ export function tidyTurn(text: string): string {
   t = t.replace(/([.,!?;:])(?:\s*[.,;:])+/g, "$1"); // ". ." / ", ." -> "."
   t = t.replace(/^[.,!?;:…\s]+/, ""); // leading stray punctuation
   if (!/[\p{L}\p{N}]/u.test(t)) return "";
+  // A pause mid-phrase (a block on the next word) makes the transcriber end
+  // a sentence after a word no sentence ends on: "about the. New packages".
+  // Drop that stop when the turn goes on.
+  // A new "I …" after it is more likely a fresh start ("I want to. I am ready."): kept.
+  t = t.replace(NO_END_STOP, (m, w: string, next: string) => (/^I(['’]|$)/.test(next) ? m : `${w} ${next.charAt(0).toLowerCase()}${next.slice(1)}`));
   // capital after a sentence end
   t = t.replace(/([.!?]\s+)(\p{Ll})/gu, (_m, p: string, c: string) => p + c.toUpperCase());
   t = t.replace(/^(\p{Ll})/u, (c) => c.toUpperCase());
