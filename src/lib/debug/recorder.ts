@@ -274,6 +274,8 @@ export interface ReviewAnswer {
   source: string;
   status: string;
   at: string;
+  /** set when the answer did NOT save: what the screen said */
+  error?: string;
 }
 
 const answersByRec = new Map<string, Map<string, ReviewAnswer>>();
@@ -291,7 +293,8 @@ export async function reviewAnswer(sessionId: string, a: Omit<ReviewAnswer, "at"
       if (r.ok) for (const x of ((await r.json()).answers ?? []) as ReviewAnswer[]) m.set(`${x.tokenId}|${x.source}`, x);
       answersByRec.set(id, m);
     }
-    m.set(`${a.tokenId}|${a.source}`, { ...a, at: new Date().toISOString() });
+    // a failed attempt is kept next to the saved answer, never over it
+    m.set(`${a.tokenId}|${a.source}${a.error ? "|failed" : ""}`, { ...a, at: new Date().toISOString() });
     await fetch(`/__bolo/recordings/${encodeURIComponent(id)}/review-answers.json`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },

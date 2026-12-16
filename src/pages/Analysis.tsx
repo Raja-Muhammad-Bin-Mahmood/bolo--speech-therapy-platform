@@ -415,6 +415,8 @@ export default function Analysis() {
       if (!res.ok || !res.event) {
         const msg = res.error ?? "unknown error";
         setReviewSaveError(msg);
+        // debug recordings keep failed answers too, so a lost answer shows up
+        void rec.reviewAnswer(event.sessionId, { eventId: event.id, tokenId: event.tokenId, type: event.type, word: event.word, timeMs: event.timeMs, source: event.source, status, error: msg });
         return msg;
       }
       setReviewSaveError(null);
@@ -611,11 +613,12 @@ export default function Analysis() {
           ? `this session's moments couldn't be saved to your account (${momentsSaveError})`
           : "this moment isn't in your account yet (still saving the session)";
         setReviewSaveError(msg);
+        if (sessionId) void rec.reviewAnswer(sessionId, { eventId: "", tokenId: `m:${m.id}`, type: m.category, word: m.word ?? "", timeMs: Math.round(m.start * 1000), source: "automatic", status, error: msg });
         return msg;
       }
       return handleReview(e, status);
     },
-    [momentEvents, handleReview, momentsSaveError]
+    [momentEvents, handleReview, momentsSaveError, sessionId]
   );
   const answeredCount = reviewListEvents.filter((e) => reviewStatusOf(e) !== "suggested").length;
 
