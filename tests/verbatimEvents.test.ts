@@ -91,3 +91,19 @@ test("a restart sits where the abandoned phrase began (T8)", () => {
   const b = verbatimEvents(seq("instead. I wa- I went to the-- actually")).filter((e) => e.type === "revision");
   assert.equal(b[0].start, 1.4); // the first "I"
 });
+
+test("the same cut-off after a long held silence is one stammer (B3b 'my f- f- … f- f- cousins')", () => {
+  // ElevenLabs gives the fragments no length; a 4 s block sits between the pairs
+  const w: VWord[] = [
+    { text: "my", start: 7.7, end: 7.94 },
+    { text: "f-", start: 7.94, end: 7.94 },
+    { text: "f-", start: 7.94, end: 7.94 },
+    { text: "f-", start: 11.98, end: 11.98 },
+    { text: "f-", start: 11.98, end: 11.98 },
+    { text: "cousins.", start: 12.88, end: 13.44 },
+  ];
+  const e = verbatimEvents(w).filter((x) => x.type === "sound_repetition");
+  assert.equal(e.length, 1);
+  assert.equal(e[0].start, 7.94);
+  assert.equal(e[0].end, 11.98);
+});

@@ -80,6 +80,9 @@ const startsLike = (frag: string, word: string) => {
 export const verbatimTuning = {
   /** a cut-off word that is abandoned marks a restart from where its phrase began */
   restartFromPhraseStart: true,
+  /** the same cut-off fragment again within this many seconds continues
+   *  the run (3: as any cut-off) */
+  sameCutOffJoinSec: 6,
 };
 const PHRASE_END = /[.?!;:…]["')\]]*$/;
 
@@ -124,7 +127,14 @@ export function verbatimEvents(wordsIn: readonly VWord[]): VerbatimEvent[] {
     // a cut-off token ("b-", "pa—") followed by the word it starts
     if (/[-—]$/.test(raw) && a) {
       let j = i;
-      while (j + 1 < ws.length && /[-—]$/.test(ws[j + 1].text.trim()) && ws[j + 1].start - ws[j].end < 3) j++;
+      // the same cut-off again joins the run even after a long held silence
+      // ("f- f- … 4 s … f- f-": one stammer, not two empty markers)
+      while (
+        j + 1 < ws.length &&
+        /[-—]$/.test(ws[j + 1].text.trim()) &&
+        ws[j + 1].start - ws[j].end < (norm(ws[j + 1].text) === a ? verbatimTuning.sameCutOffJoinSec : 3)
+      )
+        j++;
       const next = ws[j + 1];
       const target = next && next.start - ws[j].end < 3 && startsLike(a, next.text) ? next : null;
       // abandoned and replaced ("Tues— on Wednesday", "the— actually"): a restart

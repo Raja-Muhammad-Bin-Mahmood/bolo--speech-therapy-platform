@@ -124,10 +124,16 @@ export const passTuning = {
    *  the word (a release of tension) is a block (Infinity: off; every value
    *  tried turned thinking pauses in T1 into blocks, 2026-12-15) */
   blockBurstGapSec: Infinity,
+  /** "some", "any", "you" also count for the rule above (off: it caught
+   *  B1c "some … apples" and nothing else, so leave-one-out never kept it,
+   *  2026-12-16) */
+  blockFunctionExtra: false,
 };
 
 /** words a phrase doesn't end on */
 const NO_PHRASE_END = new Set(["the", "a", "an", "to", "of", "my", "your", "his", "her", "their", "our", "its", "in", "on", "at", "for", "with", "from", "and", "but", "or", "is", "was", "were", "are", "i", "we", "they"]);
+
+const NO_PHRASE_END_EXTRA = new Set(["some", "any", "you"]);
 
 const FILLERS = new Set(["um", "uh", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm", "uhm", "umm", "uhh"]);
 const PHRASE_END = /[.?!,;:…]["')\]]*$/;
@@ -293,7 +299,8 @@ export function passFindings(wordsIn: readonly PassWord[], trackIn: EnergyTrack,
     for (let f = f0; f < f1; f++) if (loud(f)) active++;
     if (active / (f1 - f0) > passTuning.blockMaxActive) continue;
     if (gap < passTuning.blockMinSec) {
-      const afterFunction = NO_PHRASE_END.has(norm(prev.text)) && gap >= passTuning.blockAfterFunctionSec;
+      const fn = norm(prev.text);
+      const afterFunction = (NO_PHRASE_END.has(fn) || (passTuning.blockFunctionExtra && NO_PHRASE_END_EXTRA.has(fn))) && gap >= passTuning.blockAfterFunctionSec;
       // a short burst (≤ 0.4 s of sound) in the last 0.6 s, silence before it
       let burst = false;
       if (gap >= passTuning.blockBurstGapSec) {

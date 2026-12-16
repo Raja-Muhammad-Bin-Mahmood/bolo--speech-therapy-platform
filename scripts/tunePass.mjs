@@ -39,8 +39,10 @@ const GRID1 = {
   heldLeadInSec: [1.5, 0, 3],
   restartFromPhraseStart: [true, false],
   restartNeedsSupport: [true, false],
-  blockAfterFunctionSec: [2.5, null, 2, 1.5, 1.2],
+  blockAfterFunctionSec: [2.5, null, 2, 1.9, 1.8, 1.5, 1.2],
   blockBurstGapSec: [null, 2.5, 2, 1.5, 1.2],
+  blockFunctionExtra: [false, true],
+  sameCutOffJoinSec: [6, 3],
 };
 const GRID = Object.fromEntries(Object.entries(GRID1).map(([k, vals]) => [k, vals.map((v, i) => (i === 0 ? {} : { [k]: v }))]));
 GRID.hiss = [{}, { hissMinSec: null }];
