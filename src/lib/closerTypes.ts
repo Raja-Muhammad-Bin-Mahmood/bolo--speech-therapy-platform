@@ -1,10 +1,11 @@
 /** Shared types for Closer Mode — the cold-call sales simulator. */
-import type { Attitude, Intensity } from "../data/closerPersonas";
+import type { Attitude, CallType, Intensity } from "../data/closerPersonas";
 
 /** Top-level screen phase (drives which screen CloserMode renders). */
 export type CallPhase =
   | "idle"
   | "roulette"
+  | "brief"
   | "ringing"
   | "connecting"
   | "live"
@@ -53,6 +54,11 @@ export interface CallContext {
   attitude?: Attitude;
   /** Chosen by the user before the call. */
   intensity?: Intensity;
+  /** "sell" (default): you sell, the AI is the customer. "customer": you're
+   *  the customer, the AI works at the business in `scenarioId`. */
+  callType?: CallType;
+  /** SERVICE_SCENARIOS id, for callType "customer". */
+  scenarioId?: string;
 }
 
 export interface TranscriptLine {

@@ -14,15 +14,19 @@ import { usePaceEngine } from "./usePaceEngine";
 import { useGeminiLive, type ReplyLatency } from "./useGeminiLive";
 import { appendWords, mergePiece, tidyTurn } from "../lib/closerTurns";
 import {
+  DEFAULT_CALL_TYPE,
   DEFAULT_INTENSITY,
   INTENSITIES,
+  isCallType,
   isIntensity,
   pickAttitude,
+  pickServiceScenario,
+  type CallType,
   type Intensity,
 } from "../data/closerPersonas";
 import { pickMood, pickName, pickPersona } from "../data/closerCatalog";
 import { playHangupTone } from "../lib/closerAudio";
-import { buildCustomerSystemPrompt } from "../lib/closerPrompts";
+import { buildCallPrompt } from "../lib/closerPrompts";
 import { fallbackReport, normalizeReport } from "../lib/salesReport";
 import { mergeAcousticEvents } from "../lib/mergeAcousticEvents";
 import { buildDgFinalChunks, mergeFinalChunks } from "../lib/finalChunks";
@@ -83,6 +87,16 @@ const SOFT_HANGUP_RE =
 
 const INTENSITY_KEY = "bolo.closer.intensity";
 const PATIENT_KEY = "bolo.closer.patient";
+const CALL_TYPE_KEY = "bolo.closer.callType";
+
+function readCallType(): CallType {
+  try {
+    const v = localStorage.getItem(CALL_TYPE_KEY);
+    return isCallType(v) ? v : DEFAULT_CALL_TYPE;
+  } catch {
+    return DEFAULT_CALL_TYPE;
+  }
+}
 
 function readIntensity(): Intensity {
   try {
@@ -190,6 +204,17 @@ export function useCloserCall() {
   const [reportError, setReportError] = useState<string | null>(null);
   const [intensity, setIntensityState] = useState<Intensity>(readIntensity);
   const [patientListener, setPatientState] = useState<boolean>(readPatient);
+  const [callType, setCallTypeState] = useState<CallType>(readCallType);
+  const callTypeRef = useRef(callType);
+  callTypeRef.current = callType;
+  const setCallType = useCallback((v: CallType) => {
+    setCallTypeState(v);
+    try {
+      localStorage.setItem(CALL_TYPE_KEY, v);
+    } catch {
+      /* private mode */
+    }
+  }, []);
   /** Technical status (never acted out by the customer). */
   const [techNote, setTechNote] = useState<"mic-silent" | null>(null);
   const [lastLatency, setLastLatency] = useState<ReplyLatency | null>(null);
@@ -386,6 +411,14 @@ export function useCloserCall() {
   const generateReport = useCallback(async (reason: CallOutcome) => {
     const ctx = contextRef.current;
     if (!ctx) return;
+    // "You're the customer" calls have no sales report: the call screen's
+    // summary shows the goal and the transcript (the report function only
+    // knows sales calls; scoring these needs a redeploy).
+    if (ctx.callType === "customer") {
+      setReport(null);
+      setReportLoading(false);
+      return;
+    }
     setReportLoading(true);
     setReportError(null);
     try {
@@ -633,7 +666,7 @@ export function useCloserCall() {
     setIsLive(true);
 
     const level = INTENSITIES[ctx.intensity ?? DEFAULT_INTENSITY];
-    live.start(buildCustomerSystemPrompt(ctx), {
+    live.start(buildCallPrompt(ctx), {
       onOpen: () => {
         setPhaseBoth("live");
         setLiveStateBoth("connected");
@@ -764,35 +797,73 @@ export function useCloserCall() {
   }, [mic, stt, dg, live, pushLine, setPhaseBoth, setLiveStateBoth, onUserFinalTranscript, handleReconnect, commitUserTurn]);
 
   // ── Flow actions ──────────────────────────────────────────────────────
+  /** The call is set up: show its role card before dialling. */
+  const brief = useCallback(
+    (ctx: CallContext) => {
+      contextRef.current = ctx;
+      setContext(ctx);
+      setPhaseBoth("brief");
+    },
+    [setPhaseBoth]
+  );
+
+  const pickServiceCall = useCallback(() => {
+    const level = intensityRef.current;
+    const prev = contextRef.current?.scenarioId;
+    let s = pickServiceScenario();
+    for (let i = 0; i < 5 && s.id === prev; i++) s = pickServiceScenario();
+    brief({
+      callType: "customer",
+      scenarioId: s.id,
+      product: s.business.split(",")[0],
+      customerName: s.staff.name,
+      persona: s.staff.who,
+      mood: s.staff.mood,
+      attitude: pickAttitude(level),
+      intensity: level,
+    });
+  }, [brief]);
+
   const beginRoulette = useCallback(() => {
-    setPhaseBoth("roulette");
-  }, [setPhaseBoth]);
+    if (callTypeRef.current === "customer") pickServiceCall();
+    else setPhaseBoth("roulette");
+  }, [setPhaseBoth, pickServiceCall]);
 
   const onRouletteLand = useCallback(
     (product: string) => {
       const level = intensityRef.current;
-      const ctx: CallContext = {
+      brief({
+        callType: "sell",
         product,
         customerName: pickName(),
         persona: pickPersona(),
         mood: pickMood(),
         attitude: pickAttitude(level),
         intensity: level,
-      };
-      contextRef.current = ctx;
-      setContext(ctx);
-      sessionIdRef.current = `closer-${Date.now().toString(36)}`;
-      markersRef.current = [];
-      finalTokensRef.current = [];
-      finalHiddenKeysRef.current = [];
-      setPhaseBoth("ringing");
-      setLiveStateBoth("ringing");
-      // Random 2–5s of ringing before the customer answers.
-      const delay = 2000 + Math.random() * 3000;
-      window.setTimeout(() => void connectCall(), delay);
+      });
     },
-    [connectCall, setPhaseBoth, setLiveStateBoth]
+    [brief]
   );
+
+  /** From the role card: dial. */
+  const placeCall = useCallback(() => {
+    if (!contextRef.current || phaseRef.current !== "brief") return;
+    sessionIdRef.current = `closer-${Date.now().toString(36)}`;
+    markersRef.current = [];
+    finalTokensRef.current = [];
+    finalHiddenKeysRef.current = [];
+    setPhaseBoth("ringing");
+    setLiveStateBoth("ringing");
+    // Random 2–5s of ringing before they answer.
+    const delay = 2000 + Math.random() * 3000;
+    window.setTimeout(() => void connectCall(), delay);
+  }, [connectCall, setPhaseBoth, setLiveStateBoth]);
+
+  /** From the role card: a different call of the same type. */
+  const anotherCall = useCallback(() => {
+    if (callTypeRef.current === "customer") pickServiceCall();
+    else setPhaseBoth("roulette");
+  }, [pickServiceCall, setPhaseBoth]);
 
   const endCallByUser = useCallback(() => endCall("user-ended"), [endCall]);
 
@@ -886,6 +957,10 @@ export function useCloserCall() {
     speechPayload: speechPayloadRef.current,
     beginRoulette,
     onRouletteLand,
+    placeCall,
+    anotherCall,
+    callType,
+    setCallType,
     endCallByUser,
     finishMyTurn,
     reset,

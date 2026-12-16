@@ -34,6 +34,7 @@ const recId = arg("--rec", "2026-12-15T09-29-23-free");
 const intensity = arg("--intensity", null);
 const patient = arg("--patient", null); // on | off
 const headed = args.includes("--headed");
+const callType = arg("--type", "sell"); // sell | customer
 
 const CUSTOMER = {
   greeting: "Hello? Who is this?",
@@ -44,6 +45,12 @@ const CUSTOMER = {
     "Fine. Send me an email.",
   ],
   silence: "HELLO?? I can't hear you.",
+};
+// someone at a business ("you're the customer"): greets with the line the
+// prompt gives them
+const STAFF = {
+  replies: ["Sure. Can I take your name, please?", "Okay, let me check that for you.", "Right. Anything else I can help with?", "Great, that's all done. Bye now."],
+  silence: "Hello? Are you still there?",
 };
 
 const words = JSON.parse(readFileSync(join("recordings", recId, "verbatim", "elevenlabs.words.json"), "utf8")).filter((w) => w.type !== "spacing");
@@ -64,6 +71,7 @@ function geminiStandIn(ws, { counters, clock, log }) {
   let quietMs = 0;
   let turnFrom = null; // session seconds where the caller's turn began
   let reply = null; // { text, timers, startedAt }
+  let who = CUSTOMER; // switched to STAFF + the prompt's greeting at setup
   const send = (m) => open && ws.send(JSON.stringify(m));
   const now = () => counters.speechmatics / 16000;
   const t0 = Date.now();
@@ -113,13 +121,13 @@ function geminiStandIn(ws, { counters, clock, log }) {
     // input transcription in small pieces, like the service
     for (let i = 0; i < heard.length; i += 3) send({ serverContent: { inputTranscription: { text: (i ? " " : "") + heard.slice(i, i + 3).join(" ") } } });
     log.push({ at: at(), callerTurnEnded: why, heard: heard.join(" ") });
-    const next = CUSTOMER.replies[replyIdx++ % CUSTOMER.replies.length];
+    const next = who.replies[replyIdx++ % who.replies.length];
     setTimeout(() => say(next, `after caller turn (${why})`), 500);
   };
   const onText = (text, why) => {
     log.push({ at: at(), clientText: text.slice(0, 160), why });
-    if (/quiet|silent|silence|can't hear|cannot hear/i.test(text)) say(CUSTOMER.silence, "caller silent");
-    else if (replyIdx === 0 && !reply && !log.some((l) => l.customer)) say(CUSTOMER.greeting, "answers the phone");
+    if (/quiet|silent|silence|can't hear|cannot hear/i.test(text)) say(who.silence, "caller silent");
+    else if (replyIdx === 0 && !reply && !log.some((l) => l.customer)) say(who.greeting, "answers the phone");
   };
 
   ws.onMessage((data) => {
@@ -132,6 +140,9 @@ function geminiStandIn(ws, { counters, clock, log }) {
     if (j.setup) {
       log.push({ at: at(), setup: j.setup });
       silenceMs = j.setup?.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs ?? 800;
+      const sys = JSON.stringify(j.setup?.systemInstruction ?? "");
+      const g = sys.match(/with your usual greeting: \\"([^\\]+)\\"/);
+      if (g) who = { ...STAFF, greeting: g[1] };
       send({ setupComplete: {} });
       return;
     }
@@ -183,7 +194,7 @@ const log = [];
 const blocked = [];
 const errors = [];
 let ctx;
-const result = { label, rec: recId, seconds: +seconds.toFixed(1), intensity, patient };
+const result = { label, rec: recId, seconds: +seconds.toFixed(1), intensity, patient, callType };
 try {
   ctx = await chromium.launchPersistentContext(profile, {
     channel: "chrome",
@@ -196,14 +207,15 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   const session = smokeSession();
   await ctx.addInitScript(
-    ([key, value, inten, pat]) => {
+    ([key, value, inten, pat, type]) => {
       try {
         localStorage.setItem(key, value);
+        localStorage.setItem("bolo.closer.callType", type);
         if (inten) localStorage.setItem("bolo.closer.intensity", inten);
         if (pat) localStorage.setItem("bolo.closer.patient", pat === "off" ? "0" : "1");
       } catch {}
     },
-    [STORAGE_KEY, JSON.stringify(session), intensity, patient]
+    [STORAGE_KEY, JSON.stringify(session), intensity, patient, callType]
   );
   const counters = { speechmatics: 0, deepgram: 0 };
   const orig = wavPcm(readFileSync(wav));
@@ -231,10 +243,21 @@ try {
   });
 
   await page.goto(`${BASE}/closer`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: /start call/i }).first().waitFor({ timeout: 20000 });
+  // the intro's one primary action: "Pick a product" / "Pick a call" (older builds: "Start call")
+  const startBtn = page.getByRole("button", { name: /^(start call|pick a product|pick a call)/i }).first();
+  await startBtn.waitFor({ timeout: 20000 });
   await sleep(800);
   await page.screenshot({ path: `${OUT}/closer-${label}-intro.png` });
-  await page.getByRole("button", { name: /start call/i }).first().click();
+  await startBtn.click();
+  // the role card comes before dialling (not in older builds)
+  const card = page.getByTestId("role-card");
+  if (await card.waitFor({ timeout: 15000 }).then(() => true).catch(() => false)) {
+    await sleep(600);
+    await page.screenshot({ path: `${OUT}/closer-${label}-brief.png` });
+    result.roleCard = (await card.innerText()).replace(/\s+/g, " ").slice(0, 600);
+    result.socketBeforeDial = log.some((l) => l.setup);
+    await card.getByRole("button", { name: /^Call / }).click();
+  } else result.roleCard = null;
   const transcriptLog = page.getByRole("log", { name: "Call transcript" });
   await transcriptLog.waitFor({ timeout: 30000 });
   const liveAt = Date.now();
@@ -253,7 +276,7 @@ try {
   await page.screenshot({ path: `${OUT}/closer-${label}-call-late.png` });
   const lines = await transcriptLog.evaluate((el) =>
     [...el.querySelectorAll("[data-role], div.flex.items-start")].map((d) => ({
-      role: d.getAttribute("data-role") ?? (d.textContent.includes("Customer") ? "customer" : "user"),
+      role: d.getAttribute("data-role") ?? (d.textContent.includes("You") ? "user" : "customer"),
       text: (d.querySelector("p")?.textContent ?? "").trim(),
     }))
   );
@@ -268,6 +291,8 @@ try {
     silenceDurationMs: setup?.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs ?? null,
     languageCode: setup?.generationConfig?.speechConfig?.languageCode ?? setup?.speechConfig?.languageCode ?? null,
     englishRule: /english/i.test(sys),
+    roleLock: /YOUR ROLE NEVER CHANGES/.test(sys),
+    roleLockFirst: sys.indexOf("YOUR ROLE NEVER CHANGES") >= 0 && sys.indexOf("YOUR ROLE NEVER CHANGES") < sys.indexOf("# OPENING"),
     intensityInPrompt: (sys.match(/intensity[^\\"]{0,40}/i) ?? [null])[0],
   };
   result.customerCutIns = log.filter((l) => l.interrupted).length;

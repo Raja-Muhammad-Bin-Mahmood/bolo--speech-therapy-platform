@@ -165,7 +165,7 @@ export default function CallScreen(props: CallScreenProps) {
           {/* Header */}
           <div className="w-full flex items-center justify-between mb-8">
             <span className="text-[10px] uppercase tracking-widest text-soft-gray/50">
-              Cold call
+              {context.callType === "customer" ? "Your call" : "Cold call"}
             </span>
             <div className="flex items-center gap-2">
               {phase === "live" && (
@@ -222,9 +222,15 @@ export default function CallScreen(props: CallScreenProps) {
             </h2>
             <p className="text-xs text-soft-gray/60 mt-1">
               {phase === "live" ? (
-                <>
-                  Selling <span className="text-neon-purple">{context.product}</span>
-                </>
+                context.callType === "customer" ? (
+                  <>
+                    Calling <span className="text-neon-purple">{context.product}</span>
+                  </>
+                ) : (
+                  <>
+                    Selling <span className="text-neon-purple">{context.product}</span>
+                  </>
+                )
               ) : phase === "ringing" ? (
                 <span className="flex items-center gap-1.5">
                   <PhoneIncoming className="w-3.5 h-3.5 text-neon-purple animate-pulse" />
@@ -299,7 +305,7 @@ export default function CallScreen(props: CallScreenProps) {
                           : "bg-electric-violet/20 text-electric-violet"
                       }`}
                     >
-                      {line.role === "customer" ? "Customer" : "You"}
+                      {line.role === "customer" ? (context.callType === "customer" ? context.customerName : "Customer") : "You"}
                     </span>
                     <p
                       className={`text-sm leading-relaxed max-w-[70%] ${
@@ -334,7 +340,7 @@ export default function CallScreen(props: CallScreenProps) {
                       {formatCallTime(elapsed)}
                     </span>
                     <span className="text-[10px] px-1.5 py-0.5 rounded shrink-0 mt-0.5 bg-neon-purple/20 text-neon-purple">
-                      Customer
+                      {context.callType === "customer" ? context.customerName : "Customer"}
                     </span>
                     <p className="text-sm leading-relaxed text-white/60 italic max-w-[70%]">
                       {customerPartial}
@@ -349,7 +355,7 @@ export default function CallScreen(props: CallScreenProps) {
               {customerSpeaking && (
                 <div className="flex items-center gap-2 text-neon-purple/80">
                   <VolumePulse />
-                  <span className="text-xs">Customer speaking…</span>
+                  <span className="text-xs">{context.callType === "customer" ? context.customerName : "Customer"} speaking…</span>
                 </div>
               )}
 

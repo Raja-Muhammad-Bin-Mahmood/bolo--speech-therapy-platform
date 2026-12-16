@@ -5,7 +5,8 @@ import { Button } from "../components/ui/Button";
 import { Pill } from "../components/ui/Pill";
 import { glassClasses } from "../components/ui/GlassPanel";
 import { cx, focusRing } from "../components/ui/cx";
-import { INTENSITIES, type Intensity } from "../data/closerPersonas";
+import { CALL_TYPES, INTENSITIES, roleCard, type CallType, type Intensity } from "../data/closerPersonas";
+import RoleCard from "../components/RoleCard";
 import Navbar from "../components/Navbar";
 import LiquidBackground from "../components/LiquidBackground";
 import ProductRoulette from "../components/ProductRoulette";
@@ -57,12 +58,15 @@ export default function CloserMode() {
                   Closer Mode
                 </h1>
                 <p className="text-soft-gray text-center max-w-md mt-4">
-                  Practice realistic cold calls with AI customers. You sell, they
-                  interrupt, object, and might hang up on you.
+                  Practise real phone calls. Sell to a customer who didn't expect you, or be the
+                  customer calling a business. They answer, interrupt, and stay in character.
                 </p>
 
+                <CallTypePicker value={call.callType} onChange={call.setCallType} />
+
                 {/* Random product (empty until the roulette lands) */}
-                <div className="mt-8 glass-strong rounded-2xl px-8 py-5 text-center min-w-[16rem] relative overflow-hidden">
+                {call.callType === "sell" && (
+                <div className="mt-6 glass-strong rounded-2xl px-8 py-5 text-center min-w-[16rem] relative overflow-hidden">
                   <div className="absolute -top-10 -right-10 w-32 h-32 rounded-full bg-electric-violet/15 blur-3xl pointer-events-none" />
                   <div className="flex items-center justify-center gap-2 text-[10px] uppercase tracking-[0.3em] text-soft-gray/50 mb-2">
                     <Package className="w-3 h-3" />
@@ -72,21 +76,26 @@ export default function CloserMode() {
                     {call.context ? call.context.product : "—"}
                   </p>
                 </div>
+                )}
 
                 <CallSettings
                   intensity={call.intensity}
                   onIntensity={call.setIntensity}
                   patient={call.patientListener}
                   onPatient={call.setPatientListener}
+                  callType={call.callType}
                 />
 
                 <Button variant="primary" size="lg" onClick={call.beginRoulette} className="group mt-8">
-                  Start call
+                  {call.callType === "sell" ? "Pick a product" : "Pick a call"}
                   <ChevronRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" aria-hidden="true" />
                 </Button>
 
                 <div className="mt-8 flex flex-wrap justify-center gap-2 max-w-md">
-                  {["Random product", "Realistic AI customer", "2-minute cap", "Full sales report"].map((f) => (
+                  {(call.callType === "sell"
+                    ? ["Random product", "Role card before you dial", "2-minute cap", "Full sales report"]
+                    : ["Booking, bank, return, doctor, support", "Role card before you dial", "2-minute cap"]
+                  ).map((f) => (
                     <span key={f} className="text-[10px] px-2.5 py-1 rounded-full bg-white/5 text-soft-gray/60">
                       {f}
                     </span>
@@ -107,6 +116,20 @@ export default function CloserMode() {
                 <ProductRoulette onLand={call.onRouletteLand} />
               </motion.div>
             )}
+
+            {/* Screen 2b — the role card: who picks up, who you are */}
+            {call.phase === "brief" && call.context && (() => {
+              const card = roleCard(call.context);
+              return card ? (
+                <RoleCard
+                  card={card}
+                  title={call.context.callType === "customer" ? `Call ${call.context.product}` : `Sell a ${call.context.product.toLowerCase()}`}
+                  onCall={call.placeCall}
+                  onAnother={call.anotherCall}
+                  onBack={call.reset}
+                />
+              ) : null;
+            })()}
 
             {/* Screen 3 — the phone call */}
             {(call.phase === "ringing" ||
@@ -196,6 +219,45 @@ export default function CloserMode() {
 }
 
 const INTENSITY_ORDER: Intensity[] = ["patient", "realistic", "tough"];
+const CALL_TYPE_ORDER: CallType[] = ["sell", "customer"];
+const STAFF_HINTS: Record<Intensity, string> = {
+  patient: "Kind staff who wait while you talk",
+  realistic: "An ordinary busy day at work",
+  tough: "Rushed, short or by-the-rules staff",
+};
+
+/** Which side of the call you're on. Remembered on this device. */
+function CallTypePicker({ value, onChange }: { value: CallType; onChange: (v: CallType) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Call type" className="mt-8 w-full max-w-md grid grid-cols-2 gap-2">
+      {CALL_TYPE_ORDER.map((k) => {
+        const on = k === value;
+        return (
+          <button
+            key={k}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onChange(k)}
+            className={cx(
+              glassClasses(on ? "strong" : "regular", "card"),
+              "min-h-11 px-3 py-3 flex flex-col items-start gap-1 text-left cursor-pointer",
+              focusRing
+            )}
+          >
+            <span className="text-sm font-medium text-white">{CALL_TYPES[k].label}</span>
+            <span className="text-caption text-soft-gray/60">{CALL_TYPES[k].hint}</span>
+            {on && (
+              <Pill tone="selected" icon={<Check className="w-3 h-3" aria-hidden="true" />} className="mt-auto">
+                Selected
+              </Pill>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 /** Before the call: how hard the customer is, and whether they wait through
  *  pauses. Both are remembered on this device. */
@@ -204,15 +266,20 @@ function CallSettings({
   onIntensity,
   patient,
   onPatient,
+  callType,
 }: {
   intensity: Intensity;
   onIntensity: (v: Intensity) => void;
   patient: boolean;
   onPatient: (v: boolean) => void;
+  callType: CallType;
 }) {
+  // the same three levels, said about whoever picks up
+  const hint = (k: Intensity) => (callType === "sell" ? INTENSITIES[k].hint : STAFF_HINTS[k]);
+  const them = callType === "sell" ? "The customer" : "The person who answers";
   return (
     <div className="mt-8 w-full max-w-md flex flex-col gap-3">
-      <div role="radiogroup" aria-label="Customer intensity" className="grid grid-cols-3 gap-2">
+      <div role="radiogroup" aria-label="How they treat you" className="grid grid-cols-3 gap-2">
         {INTENSITY_ORDER.map((k) => {
           const on = k === intensity;
           return (
@@ -229,7 +296,7 @@ function CallSettings({
               )}
             >
               <span className="text-sm font-medium text-white">{INTENSITIES[k].label}</span>
-              <span className="text-caption text-soft-gray/60">{INTENSITIES[k].hint}</span>
+              <span className="text-caption text-soft-gray/60">{hint(k)}</span>
               {on && (
                 <Pill tone="selected" icon={<Check className="w-3 h-3" aria-hidden="true" />} className="mt-auto">
                   Selected
@@ -253,7 +320,7 @@ function CallSettings({
         <span className="flex flex-col">
           <span className="text-sm text-white">Patient listener</span>
           <span className="text-caption text-soft-gray/60">
-            The customer waits through pauses and blocks. Press “I’m done” to hand over sooner.
+            {them} waits through pauses and blocks. Press “I’m done” to hand over sooner.
           </span>
         </span>
         <Pill tone={patient ? "selected" : "neutral"} icon={patient ? <Check className="w-3 h-3" aria-hidden="true" /> : null}>

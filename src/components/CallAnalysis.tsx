@@ -23,6 +23,7 @@ import type {
 } from "../lib/closerTypes";
 import { formatCallTime } from "./CallScreen";
 import { reportMetrics } from "../lib/salesReport";
+import { roleCard } from "../data/closerPersonas";
 
 interface CallAnalysisProps {
   report: SalesReport | null;
@@ -158,8 +159,84 @@ function ObjectionRow({ o }: { o: { objection: string; outcome: string; grade: s
   );
 }
 
+function TranscriptLines({ transcript, otherName }: { transcript: TranscriptLine[]; otherName: string }) {
+  if (transcript.length === 0)
+    return <p className="text-sm text-soft-gray/60">No speech was captured this call — speak a little longer next round.</p>;
+  return (
+    <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+      {transcript.map((line, i) => (
+        <div key={i} className="flex items-start gap-2">
+          <span className="text-[10px] font-mono text-soft-gray/40 mt-1 w-9 shrink-0">{formatCallTime(line.atSec)}</span>
+          <span
+            className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${
+              line.role === "customer" ? "bg-neon-purple/20 text-neon-purple" : "bg-electric-violet/20 text-electric-violet"
+            }`}
+          >
+            {line.role === "customer" ? otherName : "You"}
+          </span>
+          <p className="text-sm text-white/90 leading-relaxed">{line.text}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const OUTCOME_LABEL: Record<string, string> = {
+  "user-ended": "You ended the call",
+  "customer-hung-up": "They hung up",
+  timeout: "Time's up",
+  "connection-lost": "The connection dropped",
+  error: "Call ended with an error",
+};
+
+/** "You're the customer": no sales score. What you set out to do, and the call. */
+function ServiceCallSummary({ context, transcript, outcome, durationSec, onNewCall, onDashboard }: CallAnalysisProps) {
+  const card = roleCard(context);
+  return (
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5" data-testid="service-call-summary">
+      <div className="text-center mb-2">
+        <h1 className="font-heading text-3xl font-bold text-white">Call summary</h1>
+        <p className="text-soft-gray mt-2 text-sm">
+          {context.product} · {context.customerName} · {formatCallTime(durationSec)} · {outcome ? OUTCOME_LABEL[outcome] : ""}
+        </p>
+      </div>
+      {card && (
+        <Section icon={<Target className="w-4 h-4" />} title="What you set out to do">
+          <p className="text-sm text-white/90 leading-relaxed">{card.you}</p>
+          <p className="text-sm text-white/90 leading-relaxed mt-2">
+            <span className="text-soft-gray">A good outcome: </span>
+            {card.goodOutcome}
+          </p>
+          <p className="text-caption text-soft-gray/60 mt-2">Read the call back below and check whether you got it.</p>
+        </Section>
+      )}
+      <Section icon={<Activity className="w-4 h-4" />} title="Full transcript">
+        <TranscriptLines transcript={transcript} otherName={context.customerName} />
+      </Section>
+      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+        <button
+          onClick={onNewCall}
+          className="flex items-center gap-2 bg-primary hover:bg-primary-hover text-white font-heading font-semibold px-7 py-3.5 rounded-full transition-all duration-200 active:scale-[0.97] neon-glow cursor-pointer"
+        >
+          <RotateCcw className="w-4 h-4" />
+          New Call
+        </button>
+        <button
+          onClick={onDashboard}
+          className="flex items-center gap-2 glass text-soft-gray hover:text-white px-7 py-3.5 rounded-full transition-all duration-200 active:scale-[0.97] cursor-pointer"
+        >
+          <ChevronLeft className="w-4 h-4" />
+          Back to Dashboard
+        </button>
+      </div>
+    </motion.div>
+  );
+}
+
 export default function CallAnalysis(props: CallAnalysisProps) {
   const { report, loading, error, context, transcript, outcome, durationSec, onNewCall, onDashboard } = props;
+
+  if (context.callType === "customer") return <ServiceCallSummary {...props} />;
 
   if (loading || !report) {
     return (
