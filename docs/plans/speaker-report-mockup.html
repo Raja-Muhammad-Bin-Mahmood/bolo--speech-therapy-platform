@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bolo — Your speaking picture (mockup, sample data)</title>
+<!-- Mockup only. Every colour below is an existing Bolo token or alpha
+     (src/index.css @theme); fonts are the app's own. Sample data. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" />
+<style>
+  @font-face { font-family: "Clash Display"; font-weight: 600; src: url("https://cdn.fontshare.com/wf/FPDAZ2S6SW4QMSRIIKNNGTPM6VIXYMKO/5HNPQ453FRLIQWV2FNOBUU3FKTDZQVSG/Z3MGHFHX6DCTLQ55LJYRJ5MDCZPMFZU6.woff2") format("woff2"); }
+  :root {
+    --deep-space: #0B0A1F; --surface-1: #121026; --surface-2: #1A1735;
+    --lavender: #D4BFFF; --neon-purple: #BD8CFF; --violet: #AE72FF; --primary: #6D56FF;
+    --soft-gray: #A3A3B5; --white: #FFFFFF;
+    --glass-bg: rgba(255,255,255,0.06); --glass-border: rgba(255,255,255,0.12);
+    --radius-tile: 0.75rem; --radius-card: 1rem; --radius-panel: 1.5rem;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: Inter, system-ui, sans-serif; color: var(--white); background: var(--deep-space);
+    background-image: radial-gradient(60rem 30rem at 50% -10%, rgba(109,86,255,0.1), transparent 70%);
+    min-height: 100vh; padding: 2.5rem 1.25rem 4rem;
+  }
+  main { max-width: 56rem; margin: 0 auto; display: grid; gap: 1rem; }
+  h1 { font-family: "Clash Display", "Space Grotesk", sans-serif; font-weight: 600; font-size: 2.25rem; letter-spacing: -0.01em; }
+  h2 { font-family: "Space Grotesk", sans-serif; font-weight: 600; font-size: 1rem; }
+  .sub { color: var(--soft-gray); font-size: 0.875rem; margin-top: 0.375rem; }
+  .card { background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: var(--radius-card); padding: 1.25rem; }
+  .quiet { background: var(--surface-1); border-radius: var(--radius-tile); padding: 1rem; }
+  .caption { font-size: 0.6875rem; line-height: 1rem; color: var(--soft-gray); }
+  .grid2 { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+
+  /* the trend: one sentence, one line */
+  .trend { display: grid; grid-template-columns: 1.1fr 1fr; gap: 1.5rem; align-items: center; }
+  @media (max-width: 720px) { .trend { grid-template-columns: 1fr; } }
+  .trend p.big { font-family: "Space Grotesk", sans-serif; font-weight: 600; font-size: 1.5rem; line-height: 1.25; }
+  .trend p.big span { color: var(--soft-gray); font-weight: 500; }
+  svg text { font-family: Inter, sans-serif; }
+
+  /* sounds: the one bold element */
+  .sounds { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; margin-top: 0.75rem; }
+  .sound { background: var(--surface-1); border-radius: var(--radius-tile); padding: 0.875rem 0.75rem 0.75rem; }
+  .sound b { display: flex; align-items: flex-end; height: 3.5rem; font-family: "Clash Display", "Space Grotesk", sans-serif; font-weight: 600; font-size: 3rem; line-height: 1; color: var(--lavender); }
+  .sound:first-child b { font-size: 3.5rem; color: var(--neon-purple); }
+  .sound .n { font-size: 0.875rem; margin-top: 0.5rem; }
+  .sound .w { font-size: 0.6875rem; color: var(--soft-gray); margin-top: 0.125rem; }
+
+  /* situations */
+  .sit { display: grid; grid-template-columns: 10.5rem 1fr 7rem; gap: 0.75rem; align-items: center; padding: 0.5rem 0; }
+  .bar { height: 0.5rem; border-radius: 9999px; background: rgba(255,255,255,0.05); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 9999px; background: var(--neon-purple); }
+  .sit .v { font-size: 0.8125rem; text-align: right; color: var(--soft-gray); }
+  .pill { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.6875rem; padding: 0.125rem 0.5rem; border-radius: 9999px; background: rgba(109,86,255,0.2); margin-left: 0.375rem; }
+
+  /* kinds: one strip, labels under it, never colour alone */
+  .strip { display: flex; height: 0.75rem; border-radius: 9999px; overflow: hidden; gap: 2px; margin-top: 0.875rem; }
+  .strip i { display: block; height: 100%; }
+  .kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-top: 0.625rem; font-size: 0.8125rem; }
+  .kinds div span { display: block; color: var(--soft-gray); font-size: 0.6875rem; }
+
+  ul.better { list-style: none; padding: 0; display: grid; gap: 0.625rem; margin-top: 0.75rem; font-size: 0.875rem; }
+  ul.better li { display: grid; grid-template-columns: 1.25rem 1fr; gap: 0.5rem; }
+  ul.better li svg { margin-top: 0.125rem; }
+
+  .next { display: flex; gap: 1.25rem; align-items: center; justify-content: space-between; flex-wrap: wrap; border-color: rgba(255,255,255,0.18); background: rgba(255,255,255,0.10); }
+  .next p { max-width: 34rem; }
+  .next .lead { font-family: "Space Grotesk", sans-serif; font-weight: 600; font-size: 1.125rem; margin-top: 0.25rem; }
+  .btn { display: inline-flex; align-items: center; gap: 0.375rem; min-height: 2.75rem; padding: 0.875rem 2rem; border-radius: 9999px; background: var(--primary); color: var(--white); font-family: "Space Grotesk", sans-serif; font-weight: 600; border: 0; box-shadow: 0 0 15px rgba(189,140,255,0.15); }
+  footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.5rem; font-size: 0.8125rem; color: var(--soft-gray); }
+  footer a { color: var(--soft-gray); text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center; min-height: 2.75rem; margin-left: 1rem; }
+  .sample { position: fixed; top: 0.75rem; right: 0.75rem; font-size: 0.6875rem; color: var(--soft-gray); background: var(--surface-2); padding: 0.25rem 0.625rem; border-radius: 9999px; }
+  @media (max-width: 720px) {
+    .grid2 { grid-template-columns: 1fr; } h1 { font-size: 1.75rem; }
+    .sounds { grid-template-columns: 1fr 1fr; }
+    .sit { grid-template-columns: 1fr auto; } .sit .bar { grid-column: 1 / -1; grid-row: 2; }
+    .kinds { grid-template-columns: 1fr; }
+    .sample { position: static; display: inline-block; margin-bottom: 0.75rem; }
+    footer a { margin: 0 1rem 0 0; }
+  }
+</style>
+</head>
+<body>
+<div class="sample">Mockup · sample data</div>
+<main>
+  <header>
+    <h1>Your speaking picture</h1>
+    <p class="sub">From 23 practice sessions since 18 November. Only the moments you marked “That happened” count.</p>
+  </header>
+
+  <section class="card trend" aria-labelledby="t-trend">
+    <div>
+      <h2 id="t-trend" class="caption" style="font-family:Inter;font-weight:500;font-size:0.6875rem">Over the last 4 weeks</h2>
+      <p class="big">Smoother than a month ago. <span>About 4 stammers per 100 words, down from 6.</span></p>
+    </div>
+    <figure aria-label="Stammers per 100 words, week by week: 6.1, 5.8, 6.4, 5.2, 4.9, 5.0, 4.4, 4.2">
+      <svg viewBox="0 0 320 110" width="100%" role="img" aria-hidden="true">
+        <line x1="8" y1="96" x2="312" y2="96" stroke="rgba(255,255,255,0.12)" />
+        <polyline fill="none" stroke="#BD8CFF" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"
+          points="12,22 54,28 96,14 138,40 180,47 222,45 264,58 306,63" />
+        <circle cx="306" cy="63" r="4.5" fill="#BD8CFF" />
+        <text x="306" y="84" text-anchor="end" fill="#A3A3B5" font-size="11">this week 4.2</text>
+        <text x="12" y="12" fill="#A3A3B5" font-size="11">6.1</text>
+        <text x="12" y="108" fill="#A3A3B5" font-size="11">8 weeks ago</text>
+      </svg>
+    </figure>
+  </section>
+
+  <section class="card" aria-labelledby="t-sounds">
+    <h2 id="t-sounds">Sounds that catch most</h2>
+    <p class="caption">The first sound of the word where a stammer started.</p>
+    <div class="sounds">
+      <div class="sound"><b>p</b><p class="n">14 times</p><p class="w">please, people, paper</p></div>
+      <div class="sound"><b>b</b><p class="n">9 times</p><p class="w">bakery, but, bought</p></div>
+      <div class="sound"><b>st</b><p class="n">6 times</p><p class="w">start, station, stop</p></div>
+      <div class="sound"><b>m</b><p class="n">4 times</p><p class="w">my, Monday, maybe</p></div>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="card" aria-labelledby="t-sit">
+      <h2 id="t-sit">Where it shows up</h2>
+      <p class="caption">Stammers per 100 words, by kind of practice.</p>
+      <div style="margin-top:0.5rem">
+        <div class="sit"><span>Phone calls<span class="pill">Hardest</span></span><div class="bar"><i style="width:88%"></i></div><span class="v">7.9 · 6 calls</span></div>
+        <div class="sit"><span>Free talk</span><div class="bar"><i style="width:47%;opacity:.75"></i></div><span class="v">4.2 · 11 sessions</span></div>
+        <div class="sit"><span>Reading aloud<span class="pill" style="background:rgba(255,255,255,0.05)">Easiest</span></span><div class="bar"><i style="width:24%;opacity:.55"></i></div><span class="v">2.1 · 6 scripts</span></div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="t-kind">
+      <h2 id="t-kind">What kind</h2>
+      <p class="caption">Of the 58 moments you confirmed.</p>
+      <div class="strip" aria-hidden="true">
+        <i style="width:52%;background:#BD8CFF"></i><i style="width:31%;background:#AE72FF;opacity:.7"></i><i style="width:17%;background:#D4BFFF;opacity:.45"></i>
+      </div>
+      <div class="kinds">
+        <div>52%<span>Repeated sounds (“p-p-please”)</span></div>
+        <div>31%<span>Blocks (stuck before a word)</span></div>
+        <div>17%<span>Stretched sounds (“sssso”)</span></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="t-better">
+    <h2 id="t-better">What got better</h2>
+    <ul class="better">
+      <li><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="#BD8CFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Blocks on calls: 9 in your first three calls, 4 in your last three.</span></li>
+      <li><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="#BD8CFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>“The Rainy Day” went from 5 stammers to 2 over three reads.</span></li>
+      <li><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="#BD8CFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Your calls got longer: under a minute at first, almost two minutes now.</span></li>
+    </ul>
+  </section>
+
+  <section class="card next" aria-labelledby="t-next">
+    <p><span id="t-next" class="caption">Your next step</span><br /><span class="lead">Five minutes on p- and b- words, then book a table by phone.</span><br /><span class="sub" style="display:inline-block">A script built from your own hard words, then a short call to use them.</span></p>
+    <button class="btn" type="button">Start this practice</button>
+  </section>
+
+  <footer>
+    <span>Practice notes, not a diagnosis. Your data stays in your account.</span>
+    <span><a href="#">Download my data</a><a href="#">Delete all my data</a></span>
+  </footer>
+</main>
+</body>
+</html>

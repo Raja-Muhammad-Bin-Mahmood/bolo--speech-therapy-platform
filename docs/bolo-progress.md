@@ -378,6 +378,27 @@ The user stammered a lot naturally during these recordings, and Bolo caught none
   - real latencies.
   - Google's docs now call `gemini-3.1-flash-live-preview` a legacy preview, and `speechConfig.languageCode` is documented only for newer Live models, so English is set in the prompt and the opening rather than with a language code.
 
+## Phase 10 — B takes, Closer roles (2026-12-16)
+- **Recordings:** seven Free Practice takes (B1a–c silent blocks, B2a–b voiced blocks, B3a–b thinking pauses), "The Starry Sky" in Script Mode, one Closer call. Missing from the list asked for: the 60 s natural session and "The Rainy Day". The takes didn't use the planned B sentences, so the answer keys (`autolabels.json`) were labelled by hand from the ElevenLabs words and the waveform.
+- **Answers:** all 27 `disfluency_events` rows for these sessions are still `suggested`. The edge logs show no PATCH on 2026-12-16, so no "That happened"/"Not right" answer reached the database. The signed-in path passes in E2E (`reviewFlow.mjs --mock-db`, 54/54). A failed save is now kept in debug recordings with its error (`1eb2758`). The cause is still open.
+- **Verbatim consent** is remembered. The first pass started about 13 s after Stop (the consent click); every later pass started 1–3 s after Stop.
+- **Verbatim pass** (`5f39a67`): the same cut-off after a long held silence continues one stammer ("my f- f- … 4 s … f- f- cousins"). Repetitions over 30 takes, leave-one-out: 33/34 with 7 false alarms → 34/34 with 5. Blocks, prolongations, restarts and fillers are unchanged.
+- **Blocks:** 4 of the 6 new blocks are found, with 0 false alarms. Missed: B1b "the" (a 1.96 s gap) and B1c "some" (2.64 s). Thinking pauses (B3a, B3b) stay pauses. The candidates below each helped one take and none held up under leave-one-out, so none were kept:
+  - a 1.9 s gap after a function word;
+  - "some/any/you" counted as function words;
+  - a burst cue;
+  - no block right before a stammered word.
+
+  An "abrupt word ending" cue looks promising but has only 2–3 examples.
+- **Regression:** the B takes are in `recordings/regression.json` (B1a–B3b): blocks 4/6, repetitions 9/9, filler 1/1, 0 false alarms.
+- **Closer barge-in** (`06e2765`): the 2026-12-16 call had six cuts while the caller was silent, caused by the customer's own echo. The barge-in gate now needs RMS ≥ 0.01 for 160 ms. In the simulation that gives 0 phantom cuts, and every real speech start is still caught. A full stop after a word that can't end a sentence ("about the. New packages") is dropped from your turn line.
+- **Closer roles** (`2f0a176`): on the 2026-12-16 call the customer became a seller ("We have three main packages…") when the caller said "the new packages you guys launched". Fixes:
+  - **Role card:** every call has one (`roleCard()` in `src/data/closerPersonas.ts`). It shows who picks up (name, life, mood, what they want), who you are, what the call is about and what a good outcome is. You see it before dialling (the `brief` phase, `src/components/RoleCard.tsx`). The hidden objection and the business's snag stay off the card.
+  - **Role lock:** the prompt opens with "YOUR ROLE NEVER CHANGES". Off-role lines get an in-character reaction ("Packages? What packages? You called me.").
+  - **Call types:** "You sell" (a catalog persona; the customer picks up) and "You're the customer". The second covers `SERVICE_SCENARIOS`: Bella Cucina table booking, Northfield Bank accounts, a HomeHub return past 30 days, a Riverside Medical appointment and Lumen Broadband support. Each has fixed facts and a snag, and the business answers with its own greeting.
+  - **Summaries:** customer calls end on a call summary (goal, good outcome, transcript). They get no sales report, because closer-report only knows sales calls; scoring them would need a redeploy.
+  - **Tests:** mocked E2E `node scripts/e2e/closerFlow.mjs --type sell|customer`. Both types passed: role card before dialling, no socket before "Call", the role lock first in the setup, they speak first, 0 cut-ins. Screenshots are in `design-snapshots/e2e/closer-p10-*`. Colour diff: none.
+
 ## Other fixes
 - Topic Wheel landed on the row two above the highlighted one (`82ac07c`).
 
